@@ -1,12 +1,13 @@
 import {renderHook, act} from '@testing-library/react';
 
+import {api} from '../../services/jellyfinApi';
 import useChannelCarousel from './useChannelCarousel';
 
 jest.mock('@enact/spotlight', () => ({focus: () => {}}));
 
 jest.mock('../../services/jellyfinApi', () => ({
 	getServerUrl: () => 'http://server',
-	api: {getLiveTvChannels: () => Promise.resolve({Items: []})}
+	api: {getLiveTvChannels: jest.fn(() => Promise.resolve({Items: []}))}
 }));
 
 const mockSetChannelFavorite = jest.fn();
@@ -99,4 +100,19 @@ test('a favorite set in the player shows in the lineup and the warm guide data',
 	expect(result.current.carouselProps.channels.find((channel) => channel.Id === 'b').UserData.IsFavorite).toBe(true);
 	expect(result.current.carouselProps.channels.find((channel) => channel.Id === 'a').UserData).toBeUndefined();
 	expect(mockSetChannelFavorite).toHaveBeenCalledWith('b', true);
+});
+
+test('green makes the next channel group the lineup and plays its first channel', async () => {
+	const news = {Id: 'n', Name: 'News', Type: 'TvChannel', Tags: ['News']};
+	api.getLiveTvChannels.mockResolvedValueOnce({Items: [channelA, channelB, news]});
+	const onSwitchChannel = jest.fn();
+	const onGroupChange = jest.fn();
+	const {result} = renderHook(() => useChannelCarousel({
+		item: channelA, isLiveTV: true, liveTvChannels: lineup, sortBy: 'number', groupKey: 'all', error: null,
+		controlsVisible: false, showControls: () => {}, hideControls: () => {}, setFocusRow: () => {},
+		onSwitchChannel, onGroupChange
+	}));
+	await act(() => result.current.stepGroup(1));
+	expect(onGroupChange).toHaveBeenCalledWith('group:News');
+	expect(onSwitchChannel).toHaveBeenCalledWith(news);
 });

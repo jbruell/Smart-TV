@@ -783,7 +783,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		streamTimeline.offsetMs = (mediaSource?.SiloTimelineOffsetTicks || 0) / 10000;
 		streamTimeline.seeksThroughServer = mediaSource?.SiloSeeksThroughServer === true;
 		applyDisplayWindow();
-		const buffering = avplaySetBufferingParams({bitrate: mediaSource?.Bitrate});
+		// Live starts on the least AVPlay accepts, since the playlist only holds a segment or two.
+		const buffering = avplaySetBufferingParams({bitrate: mediaSource?.Bitrate, initialSeconds: isLiveTV ? 4 : undefined});
 		serverLogger.playback('Playback: opening the stream', {playMethod: method, hls: isHls, buffering});
 
 		// Samsung AVPlay rejects some Jellyfin transcode endpoints with the

@@ -50,6 +50,8 @@ import {
 	getOverlayColorOptions,
 	getPassthroughModeOptions,
 	getPerformanceModeOptions,
+	getHubWallOptions,
+	getHubGroupOptions,
 	getPersonalRatingStyleOptions,
 	getPlaybackTimeDisplayOptions,
 	getPlaybackTimeSlotOptions,
@@ -120,6 +122,16 @@ export const KIND = {
 	DIVIDER: 'divider',
 	TEXT: 'text',
 	CUSTOM: 'custom'
+};
+
+// Why Home shows in place of the TV Hub. The setting stays on, so the next start tries the hub again.
+const hubFailureText = (failure) => {
+	if (!failure) return '';
+	if (failure.inRow >= 2) {
+		return $L('The TV Hub failed to load on the last {count} starts. Home shows instead. Turn Start in TV Hub off if this keeps happening.')
+			.replace('{count}', String(failure.inRow));
+	}
+	return $L('The TV Hub failed to load. Home shows until Moonfin starts again.');
 };
 
 export const resolve = (value, ctx) => (typeof value === 'function' ? value(ctx) : value);
@@ -357,6 +369,16 @@ export const SETTINGS_SCHEMA = [
 					{kind: KIND.OPTION, key: 'keyboardStyle', label: () => $L('Keyboard Style'), desc: () => $L("Native uses your TV's own keyboard. Classic is the original Moonfin keyboard. Glass is a frosted panel with larger keys. Docked fills the bottom of the screen and shows what you type above the keys."), options: getKeyboardStyleOptions, fallback: () => $L('Docked'), icon: 'keyboard_alt_outlined'},
 					{kind: KIND.SECTION, id: 'behavior', label: () => $L('Behavior')},
 					{kind: KIND.TOGGLE, key: 'exitConfirmation', label: () => $L('Confirm Exit'), desc: () => $L('Show confirmation before exiting'), icon: 'exit_to_app'},
+					{kind: KIND.SECTION, id: 'tvHub', label: () => $L('TV Hub')},
+					{kind: KIND.TOGGLE, key: 'hubEnabled', label: () => $L('Start in TV Hub'), desc: () => $L('Open the TV Hub with Live TV, Continue Watching and YouTube instead of Home. Exit returns to it.'), icon: 'home'},
+					{kind: KIND.TOGGLE, key: 'hubGallery', label: () => $L('Gallery Mode'), desc: () => $L('Show artwork until a key is pressed. In the TV Hub, hold OK or press 0 to switch it.'), icon: 'wallpaper', when: (ctx) => ctx.settings.hubEnabled === true},
+					{kind: KIND.OPTION, key: 'hubWall', label: () => $L('Wall Color'), options: getHubWallOptions, fallback: () => $L('Auto (dark at night)'), icon: 'contrast', when: (ctx) => ctx.settings.hubEnabled === true},
+					{kind: KIND.TOGGLE, key: 'hubSimpleTransition', label: () => $L('Simple Transition'), desc: () => $L('Fade between gallery and menu instead of moving the artwork'), icon: 'motion_photos_on', when: (ctx) => ctx.settings.hubEnabled === true},
+					{kind: KIND.OPTION, key: 'hubGroup', label: () => $L('Live TV Channels'), options: getHubGroupOptions, fallback: () => $L('Favorites'), icon: 'live_tv', when: (ctx) => ctx.settings.hubEnabled === true},
+					{kind: KIND.TOGGLE, key: 'hubNotices', label: () => $L('Kickoff Notices'), desc: () => $L('Show a notice when a live sports event starts'), icon: 'notifications_active', when: (ctx) => ctx.settings.hubEnabled === true},
+					{kind: KIND.CUSTOM, id: 'hubConference', render: 'hubConference', when: (ctx) => ctx.settings.hubEnabled === true},
+					{kind: KIND.TEXT, id: 'hubFailure', text: (ctx) => hubFailureText(ctx.hubFailure), when: (ctx) => Boolean(ctx.hubFailure)},
+					{kind: KIND.CUSTOM, id: 'hubExit', render: 'hubExit', when: (ctx) => ctx.settings.hubEnabled === true},
 					{kind: KIND.SECTION, id: 'performance', label: () => $L('Performance')},
 					{kind: KIND.OPTION, key: 'performanceMode', label: () => $L('Performance'), options: getPerformanceModeOptions, fallback: () => $L('Auto'), icon: 'speed_outlined'}
 				]

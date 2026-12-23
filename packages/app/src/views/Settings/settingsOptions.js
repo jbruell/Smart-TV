@@ -96,6 +96,17 @@ export const getPerformanceModeOptions = () => [
 	{ value: 'low', label: $L('Performance') }
 ];
 
+export const getHubWallOptions = () => [
+	{ value: 'auto', label: $L('Auto (dark at night)') },
+	{ value: 'light', label: $L('Light') },
+	{ value: 'dark', label: $L('Dark') }
+];
+
+export const getHubGroupOptions = () => [
+	{ value: 'favorites', label: $L('Favorites') },
+	{ value: 'all', label: $L('All channels') }
+];
+
 export const getSubtitleSizeOptions = () => [
 	{ value: 'small', label: $L('Small'), fontSize: 36 },
 	{ value: 'medium', label: $L('Medium'), fontSize: 44 },

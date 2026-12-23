@@ -1,0 +1,375 @@
+// TV hub: one wall, one frame, one typeface (docs/specs/tv-hub.md).
+// A fixed 1920 x 1080 canvas for Chromium 56: no gap, aspect-ratio, inset, :has(), cqw,
+// backdrop-filter or live SVG filters. Only transform and opacity animate (phase B section 14).
+
+@serif: 'Literata', 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+@sans: 'NotoSans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+@ease: cubic-bezier(0.6, 0, 0.2, 1);
+@move: 1.2s;
+
+// Gallery frame and menu card on the canvas. The frame is the full painting, the card its
+// near-square crop. Each moves onto the other's box by transform and they cross-fade on the way.
+@gx: 307px; @gy: 97px; @gw: 1306px; @gh: 886px;
+@mx: 134px; @my: 184px; @mw: 710px; @mh: 713px;
+
+.hub {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 1920px;
+	height: 1080px;
+	overflow: hidden;
+	font-family: @serif;
+	outline: none;
+}
+
+// The wall: a painted board with a soft light from the upper left, a falloff to the edges and a
+// fine linen weave. Static, so it paints once.
+.wall {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
+}
+
+.frame,
+.cardArt {
+	position: absolute;
+	transform-origin: 0 0;
+	will-change: transform, opacity;
+	transition: transform @move @ease, opacity 0.5s linear 0.35s;
+}
+
+.frame {
+	left: @gx;
+	top: @gy;
+	width: @gw;
+	height: @gh;
+}
+
+// The cut edge of the passepartout: a thin bevel around the opening and a shade inside it.
+.cut {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	pointer-events: none;
+}
+
+.cardArt {
+	left: @mx;
+	top: @my;
+	width: @mw;
+	height: @mh;
+	border-radius: 17px;
+
+	.art {
+		border-radius: 17px;
+	}
+}
+
+.art {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	background-size: cover;
+	background-position: 50% 50%;
+	background-repeat: no-repeat;
+	animation: artIn 0.7s ease-out both;
+}
+
+@keyframes artIn {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+.gallery {
+	.cardArt {
+		opacity: 0;
+		transform: translate(173px, -87px) scale(1.8394, 1.2426); // gallery box / card box
+	}
+}
+
+.menuMode {
+	.frame {
+		opacity: 0;
+		transform: translate(-173px, 87px) scale(0.5436, 0.8047); // card box / gallery box
+	}
+}
+
+// The menu, set like a wall text.
+.menu {
+	position: absolute;
+	left: 960px;
+	top: 108px;
+	width: 845px;
+	height: 864px;
+	display: flex;
+	flex-direction: column;
+	opacity: 0;
+	transition: opacity 0.5s ease;
+}
+
+.menuMode .menu {
+	opacity: 1;
+	transition: opacity 0.9s ease 0.2s;
+}
+
+.clock {
+	font-size: 104px;
+	line-height: 0.9;
+	letter-spacing: -1px;
+	font-weight: 400;
+}
+
+.period {
+	margin-left: 14px;
+	font-family: @sans;
+	font-size: 34px;
+	letter-spacing: 3px;
+}
+
+.date {
+	margin-top: 20px;
+	font-family: @sans;
+	font-size: 24px;
+	letter-spacing: 0.2em;
+	text-transform: uppercase;
+}
+
+.rows {
+	margin-top: auto;
+
+	> div {
+		opacity: 0;
+		transform: translateY(23px);
+		transition: opacity 0.5s ease, transform 0.5s ease;
+	}
+}
+
+.menuMode .rows > div {
+	opacity: 1;
+	transform: none;
+	transition: opacity 0.8s ease, transform 0.9s @ease;
+
+	&:nth-child(1) { transition-delay: 0.3s; }
+	&:nth-child(2) { transition-delay: 0.38s; }
+	&:nth-child(3) { transition-delay: 0.46s; }
+	&:nth-child(4) { transition-delay: 0.54s; }
+}
+
+.row {
+	padding: 25px 29px;
+	border-top: 2px solid transparent;
+}
+
+.rows > div:last-child.row {
+	border-bottom: 2px solid transparent;
+}
+
+.card + .row {
+	border-top-color: transparent !important;
+}
+
+.head {
+	display: flex;
+	align-items: center;
+	font-size: 50px;
+	line-height: 1.15;
+}
+
+.icon {
+	flex: none;
+	width: 48px;
+	height: 48px;
+	margin-right: 25px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.4;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.label {
+	white-space: nowrap;
+}
+
+.summary {
+	margin-left: auto;
+	padding-left: 25px;
+	max-width: 60%;
+	font-family: @sans;
+	font-size: 27px;
+	font-style: normal;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+// The open row: a paper card that lifts off the wall, its name in italic.
+.card {
+	position: relative;
+	padding: 23px 29px 17px;
+	border-radius: 12px;
+
+	.head {
+		font-style: italic;
+		margin: -8px -14px 9px;
+		padding: 8px 14px;
+		border-radius: 8px;
+	}
+}
+
+.entries {
+	animation: entriesIn 0.35s ease-out both;
+}
+
+@keyframes entriesIn {
+	from { opacity: 0; transform: translateY(-8px); }
+	to { opacity: 1; transform: none; }
+}
+
+.entry {
+	position: relative;
+	display: flex;
+	align-items: center;
+	height: 65px;
+	padding: 0 21px 0 73px;
+	font-size: 37px;
+	border-radius: 8px;
+}
+
+.entryTitle {
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.detail {
+	flex: none;
+	margin-left: 20px;
+	font-family: @sans;
+	font-size: 26px;
+	white-space: nowrap;
+}
+
+.focused::before {
+	content: '';
+	position: absolute;
+	left: 29px;
+	top: 50%;
+	width: 15px;
+	height: 15px;
+	margin-top: -7px;
+	border-radius: 50%;
+}
+
+.error {
+	margin-top: 17px;
+	padding: 0 29px;
+	font-family: @sans;
+	font-size: 24px;
+	letter-spacing: 0.04em;
+}
+
+// A start is on its way: the chosen line breathes until the target opens.
+.leaving {
+	.focused::before,
+	.headFocused .head {
+		animation: breathe 0.9s ease-in-out infinite alternate;
+	}
+}
+
+@keyframes breathe {
+	from { opacity: 1; }
+	to { opacity: 0.45; }
+}
+
+// Simple transition: a 300 ms cross-fade, nothing moves.
+.simple {
+	.frame,
+	.cardArt {
+		transform: none !important;
+		transition: opacity 0.3s linear;
+	}
+
+	.menu,
+	.rows > div {
+		transform: none !important;
+		transition: opacity 0.3s linear !important;
+	}
+}
+
+.theme(@wall; @ink; @muted; @rule; @card; @band; @accent; @shadow; @light; @bevel) {
+	color: @ink;
+
+	.wall {
+		background-color: @wall;
+		background-image:
+			radial-gradient(55% 65% at 26% 20%, fade(@light, 50%), fade(@light, 0%)),
+			radial-gradient(80% 90% at 50% 45%, fade(@wall, 0%) 55%, fade(darken(@wall, 12%), 55%) 100%),
+			repeating-linear-gradient(0deg, fade(@ink, 2.5%), fade(@ink, 2.5%) 1px, fade(@ink, 0%) 1px, fade(@ink, 0%) 3px),
+			repeating-linear-gradient(90deg, fade(@ink, 2%), fade(@ink, 2%) 1px, fade(@ink, 0%) 1px, fade(@ink, 0%) 4px);
+	}
+
+	.frame {
+		box-shadow: 0 5px 17px @shadow;
+	}
+
+	.cut {
+		box-shadow:
+			inset 0 0 0 2px rgba(0, 0, 0, 0.28),
+			inset 0 3px 8px rgba(0, 0, 0, 0.2),
+			0 0 0 4px @bevel,
+			0 0 0 5px fade(@ink, 12%);
+	}
+
+	.cardArt {
+		box-shadow: 0 6px 23px @shadow;
+	}
+
+	.date,
+	.summary,
+	.detail {
+		color: @muted;
+	}
+
+	.row,
+	.rows > div:last-child.row {
+		border-color: @rule;
+	}
+
+	.card {
+		background-color: @card;
+		box-shadow: 0 6px 25px @shadow, inset 0 1px 0 fade(#fff, 35%);
+	}
+
+	.card .summary,
+	.detail.live,
+	.error {
+		color: @accent;
+	}
+
+	.focused,
+	.headFocused .head {
+		background-color: @band;
+	}
+
+	.focused::before {
+		background-color: @accent;
+	}
+}
+
+.light {
+	.theme(#ece7dc; #2a2723; #8a8375; #c9c1b1; #f7f4ed; #ebe5d8; #b4552f; rgba(70, 55, 30, 0.18); #fffcf3; rgba(255, 253, 246, 0.9));
+}
+
+.dark {
+	.theme(#252e2b; #ebe6da; #96a098; #46524c; #303b37; #3b4843; #e59468; rgba(0, 0, 0, 0.4); #3d4a45; rgba(235, 230, 218, 0.12));
+}

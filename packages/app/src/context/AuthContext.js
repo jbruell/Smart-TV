@@ -15,6 +15,7 @@ import {clearProxiedImageCache} from '../hooks/useProxiedImage';
 import {parseUrl} from '../utils/urlCompat';
 import {noteProvedSignIn} from '../utils/signInPin';
 import {bestPlexAddress} from '../services/plexTv';
+import {isAuthRejection} from '../utils/tvHubRoot';
 
 const REVALIDATE_INTERVAL = 5 * 60 * 1000;
 const BACKOFF_DELAYS = [5000, 10000, 20000];
@@ -68,6 +69,12 @@ export const AuthProvider = ({children}) => {
 	// Last known server (for auto-login disabled flow)
 	const [lastServerUrl, setLastServerUrl] = useState(null);
 	const [lastServerName, setLastServerName] = useState(null);
+
+	// With the TV hub on, a server that can't be reached at a cold start keeps the stored sign-in
+	// and the hub shows its shell. Only a 401 or 403 drops the sign-in. Nothing here is signed in
+	// until the server has answered, so every check after sign-in still runs.
+	const [hubShell, setHubShell] = useState(false);
+	const shellTargetRef = useRef(null);
 
 	// Load multi-server data
 	const loadServers = useCallback(async () => {
@@ -145,9 +152,15 @@ export const AuthProvider = ({children}) => {
 								});
 							}
 						} catch (e) {
-							console.warn('[AUTH] Token validation failed, requiring re-login');
-							jellyfinApi.setAuth(null, null);
-							setAccessToken(null);
+							if (storedSettings?.hubEnabled === true && !isAuthRejection(e)) {
+								console.warn('[AUTH] Server not reachable, keeping the sign-in for the hub shell');
+								shellTargetRef.current = restoreTarget;
+								setHubShell(true);
+							} else {
+								console.warn('[AUTH] Token validation failed, requiring re-login');
+								jellyfinApi.setAuth(null, null);
+								setAccessToken(null);
+							}
 						}
 					}
 				} else {
@@ -498,6 +511,48 @@ export const AuthProvider = ({children}) => {
 	const [connectionState, setConnectionState] = useState('connected');
 	const lastRevalidateRef = useRef(0);
 
+	const shellRetryRef = useRef(false);
+	const retryHubShell = useCallback(async () => {
+		const target = shellTargetRef.current;
+		if (!target || shellRetryRef.current) return;
+		shellRetryRef.current = true;
+		try {
+			const userInfo = await jellyfinApi.api.getUserConfiguration();
+			if (shellTargetRef.current !== target) return;
+			shellTargetRef.current = null;
+			setUser(userInfo);
+			setIsAuthenticated(true);
+			setHubShell(false);
+		} catch (e) {
+			if (shellTargetRef.current === target && isAuthRejection(e)) {
+				shellTargetRef.current = null;
+				jellyfinApi.setAuth(null, null);
+				setAccessToken(null);
+				setHubShell(false);
+			}
+		} finally {
+			shellRetryRef.current = false;
+		}
+	}, []);
+
+	// The shell's way out to sign-in or another server. Every saved account stays on the picker.
+	// Clearing the target stops the retries and drops the answer of one still on its way.
+	const leaveHubShell = useCallback(() => {
+		if (!shellTargetRef.current) return;
+		shellTargetRef.current = null;
+		jellyfinApi.setAuth(null, null);
+		setAccessToken(null);
+		setHubShell(false);
+	}, []);
+
+	// Leaving the shell any other way, such as signing in by hand, ends it.
+	useEffect(() => {
+		if (isAuthenticated && hubShell) {
+			shellTargetRef.current = null;
+			setHubShell(false);
+		}
+	}, [isAuthenticated, hubShell]);
+
 	const revalidateSession = useCallback(async (force) => {
 		if (!isAuthenticated) return;
 
@@ -633,6 +688,9 @@ export const AuthProvider = ({children}) => {
 		// Connection state
 		connectionState,
 		revalidateSession,
+		hubShell,
+		retryHubShell,
+		leaveHubShell,
 
 		// Actions
 		login,
@@ -671,6 +729,9 @@ export const AuthProvider = ({children}) => {
 		lastServerName,
 		connectionState,
 		revalidateSession,
+		hubShell,
+		retryHubShell,
+		leaveHubShell,
 		login,
 		loginWithToken,
 		logout,

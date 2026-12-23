@@ -48,6 +48,8 @@ import useDiagnosticsLog from './useDiagnosticsLog';
 import {openDeviceProbe} from '../../utils/deviceProbe';
 import renderDescriptorRow from './settingsDescriptorRow';
 import {NavRow} from './settingsRows';
+import SpottableInput from '../../components/SpottableInput/SpottableInput';
+import {hubFailureInfo} from '../../utils/tvHubRoot';
 import {CategoriesView, CategoryView, OptionsDialog, SubcategoryView} from './BrowseViews';
 import {SettingsEnterContext, SettingsTitleContext} from './SettingsView';
 import {ThemesView, ThemeStoreView} from './ThemeViews';
@@ -447,6 +449,36 @@ const Settings = ({ onBack, onLibrariesChanged, onRunSetupWizard, onSelectItem, 
 		}
 		setUpdateCheckState('done');
 	}, [updateCheckState]);
+
+	const exitApp = useCallback(() => window.dispatchEvent(new CustomEvent('moonfin:exitApp')), []);
+	const changeHubConference = useCallback((e) => updateSetting('hubConference', e.target.value), [updateSetting]);
+
+	// Back at the TV Hub never closes Moonfin, so the way out lives here while the hub is on.
+	const renderHubExit = () => (
+		<NavRow
+			spotlightId='hub-exit-app'
+			title={$L('Exit Moonfin')}
+			desc={$L('Close the app. Back in the TV Hub does not close it.')}
+			icon='exit_to_app'
+			onClick={exitApp}
+		/>
+	);
+
+	// Programs whose title holds one of these words lead the TV Hub's Live TV list.
+	const renderHubConference = () => (
+		<div className={css.inputGroup}>
+			<label>{$L('Conference Words (comma separated)')}</label>
+			<SpottableInput
+				className={css.input}
+				type='text'
+				value={settings.hubConference ?? 'Konferenz'}
+				onChange={changeHubConference}
+				placeholder={$L('Konferenz')}
+				spotlightId='hub-conference-input'
+				autoComplete='off'
+			/>
+		</div>
+	);
 
 	const renderCheckForUpdates = () => (
 		<NavRow
@@ -1099,6 +1131,7 @@ const Settings = ({ onBack, onLibrariesChanged, onRunSetupWizard, onSelectItem, 
 
 	const settingsCtx = useMemo(() => ({
 		settings,
+		hubFailure: hubFailureInfo(),
 		capabilities,
 		seerr,
 		achievements,
@@ -1313,6 +1346,8 @@ const Settings = ({ onBack, onLibrariesChanged, onRunSetupWizard, onSelectItem, 
 		aboutDataActions: renderAboutDataActions,
 		imageCacheActions: renderImageCacheActions,
 		checkForUpdates: renderCheckForUpdates,
+		hubExit: renderHubExit,
+		hubConference: renderHubConference,
 		playbackTimePreview: renderPlaybackTimePreview,
 		subtitlePreview: liveCategory ? null : renderSubtitlePreview,
 		screensaverPreview: liveCategory ? null : renderScreensaverPreview,

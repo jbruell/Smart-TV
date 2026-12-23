@@ -1,0 +1,44 @@
+// Paper card of the hub menu, bottom right, above every panel. Pixel units on the 1920x1080
+// canvas and nothing above the legacy CSS floor.
+.notice {
+	position: fixed;
+	right: 64px;
+	bottom: 64px;
+	z-index: 100000;
+	width: 520px;
+	padding: 28px 36px;
+	background: #f6f1e7;
+	color: #2b2620;
+	border-radius: 6px;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+	pointer-events: none;
+}
+
+.label {
+	display: block;
+	margin-bottom: 10px;
+	font-family: sans-serif;
+	font-size: 20px;
+	letter-spacing: 3px;
+	text-transform: uppercase;
+	color: #b5573a;
+}
+
+.title {
+	display: block;
+	font-family: Georgia, 'Times New Roman', serif;
+	font-size: 38px;
+	line-height: 46px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.hint {
+	display: block;
+	margin-top: 12px;
+	font-family: sans-serif;
+	font-size: 22px;
+	letter-spacing: 1px;
+	color: #6b6258;
+}

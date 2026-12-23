@@ -1,6 +1,7 @@
 import * as systemVolume from './systemVolume';
 import {KEYS} from '../utils/keys';
 import {createRemoteSearch} from './remoteSearch';
+import {parseYouTubeLink} from '../utils/youtubeLink';
 
 // Answers another client driving this one through the server: play state, volume, a message, the
 // d-pad, home, and things sent to play. The server only offers the commands named here.
@@ -190,8 +191,15 @@ const handleGeneralCommand = async (data) => {
 	const arg = (key) => (args[key] == null ? null : String(args[key]));
 	switch (data.Name.toLowerCase()) {
 		case 'displaymessage': {
-			const text = arg('Text');
-			if (text && text.trim()) app()?.showMessage(text.trim(), arg('Header'));
+			const text = arg('Text')?.trim();
+			if (!text) break;
+			const link = parseYouTubeLink(text);
+			if (link && app()?.playYouTube?.(link)) {
+				navigationGeneration++;
+				remoteSearch?.close();
+				break;
+			}
+			app()?.showMessage(text, arg('Header'));
 			break;
 		}
 		case 'setvolume': {

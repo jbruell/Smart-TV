@@ -14,6 +14,8 @@ const MANIFEST_URL = /\/manifest\/(hls|dash)_|\.(m3u8|mpd)(\?|$)/;
 // hls.js guesses 500 kbps until it has measured, which opens a trailer at 480p on a TV that
 // has bandwidth to spare for YouTube's 2.6 Mbps 1080p.
 const HLS_START_BANDWIDTH = 8000000;
+// How long after hls.js gives up on the network it is set loading again.
+const NETWORK_RETRY_MS = 2000;
 // LG's own player is held to 1080p. The rungs above it are VP9 only, and it cant change codec
 // partway through a stream.
 const LG_MAX_WIDTH = 1920;
@@ -398,13 +400,13 @@ async function tryInnertube (videoId, preferHighQuality, captionLanguage, muxedO
 	return null;
 }
 
-// A video's length in seconds and its channel name, from the same player call that resolves the
-// stream. Null when no client answers with them.
+// A video's length in seconds, channel name and title, from the same player call that resolves
+// the stream. Null when no client answers with them.
 export async function fetchVideoDetails (videoId) {
 	for (let i = 0; i < INNERTUBE_CLIENTS.length; i++) {
 		const data = await requestPlayerWithVisitor(videoId, INNERTUBE_CLIENTS[i]);
 		const details = data && data.videoDetails;
-		if (details) return {lengthSeconds: Number(details.lengthSeconds) || 0, author: details.author || ''};
+		if (details) return {lengthSeconds: Number(details.lengthSeconds) || 0, author: details.author || '', title: details.title || ''};
 	}
 	return null;
 }
@@ -663,13 +665,46 @@ export function attachTrailerStream (video, url, {Hls = null, audioLanguage = ''
 		...(audioLanguage ? {audioPreference: {lang: audioLanguage}} : {})
 	});
 	let released = false;
+	let retry = null;
+	const hasBufferAhead = function () {
+		const ranges = video.buffered;
+		for (let i = 0; ranges && i < ranges.length; i++) {
+			if (ranges.start(i) <= video.currentTime + 0.5 && ranges.end(i) > video.currentTime + 0.5) return true;
+		}
+		return false;
+	};
 	hls.on(Hls.Events.ERROR, function (event, data) {
-		if (data.fatal && !released && onError) onError();
+		if (!data.fatal || released) return;
+		// A short network drop needn't end playback while there is still something to play. A drop
+		// that outlasts the buffer is reported here, or by the stall watch.
+		if (hasBufferAhead() && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+			if (!retry) {
+				retry = setTimeout(function () {
+					retry = null;
+					hls.startLoad();
+				}, NETWORK_RETRY_MS);
+			}
+			return;
+		}
+		clearTimeout(retry);
+		retry = null;
+		if (onError) onError();
+	});
+	// After a failed segment hls.js moves to another level without comparing codecs, so where
+	// H.264 is on offer the VP9 levels have to go.
+	hls.on(Hls.Events.MANIFEST_PARSED, function () {
+		const levels = hls.levels;
+		const isAvc = function (level) { return /^avc1/.test(level.videoCodec || ''); };
+		if (!levels.some(isAvc)) return;
+		for (let i = levels.length - 1; i >= 0; i--) {
+			if (!isAvc(levels[i])) hls.removeLevel(i);
+		}
 	});
 	hls.loadSource(url);
 	hls.attachMedia(video);
 	return function () {
 		released = true;
+		clearTimeout(retry);
 		hls.destroy();
 	};
 }

@@ -95,6 +95,7 @@ const Library = lazy(() => import('../views/Library'));
 const Search = lazy(() => import('../views/Search'));
 const Settings = lazy(() => import('../views/Settings'));
 const Player = lazy(() => import('../views/Player'));
+const YouTubePlayer = lazy(() => import('../views/YouTubePlayer'));
 const Favorites = lazy(() => import('../views/Favorites'));
 const Genres = lazy(() => import('../views/Genres'));
 const GenreBrowse = lazy(() => import('../views/GenreBrowse'));
@@ -210,7 +211,9 @@ const PANELS = {
 	SEERR_COLLECTION: 21,
 	GAME_SYSTEM: 22,
 	// The TV hub. It is a root and never enters the panel history.
-	HUB: 23
+	HUB: 23,
+	// A shared YouTube link. It never enters the panel history.
+	YOUTUBE: 24
 };
 
 const AppContent = (props) => {
@@ -374,6 +377,8 @@ const AppContent = (props) => {
 	const cleanupHandlersRef = useRef(null);
 	const backHandlerRef = useRef(null);
 	const itemMenuBackRef = useRef(null);
+	// Counts shared links, to drop one a newer link replaced and a Play that loaded too slowly.
+	const youTubeLinkRef = useRef(0);
 	const detailsItemStackRef = useRef([]);
 	// Play from a card's menu opens the item's screen, which starts it once it knows what to play.
 	const [detailsAutoPlay, setDetailsAutoPlay] = useState(false);
@@ -415,6 +420,7 @@ const AppContent = (props) => {
 		(panelIndex !== PANELS.PLAYER || isPlayerPaused) &&
 		// Emulator input bypasses Spotlight (paused during gameplay), so inactivity never resets.
 		panelIndex !== PANELS.GAME_PLAYER &&
+		panelIndex !== PANELS.YOUTUBE &&
 		// A media bar trailer plays without any key presses to reset the timer.
 		!trailerPreviewActive &&
 		!showExitDialog &&
@@ -888,7 +894,7 @@ const AppContent = (props) => {
 	const navigateTo = useCallback((panel, addToHistory = true) => {
 		// A Quick Look drawer open over this panel comes back with it, without starting play again.
 		const drawer = quickLookRef.current;
-		if (addToHistory && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.HUB) {
+		if (addToHistory && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.HUB && panelIndex !== PANELS.YOUTUBE) {
 			const entry = drawer ? {panel: panelIndex, quickLook: {...drawer, autoPlay: false}} : panelIndex;
 			setPanelHistory(prev => {
 				const newHistory = [...prev, entry];
@@ -1118,6 +1124,10 @@ const AppContent = (props) => {
 
 				// Back at the hub never closes the app. With the hub as the root, Back on Home goes to it.
 				if (panelIndex === PANELS.HUB) {
+					return;
+				}
+				if (panelIndex === PANELS.YOUTUBE) {
+					handleBack();
 					return;
 				}
 				if (panelIndex === PANELS.BROWSE && hubRoot) {
@@ -1528,7 +1538,7 @@ const AppContent = (props) => {
 	// Opens the messages window for messages the admin marked as open the window.
 	// Nothing else opens on its own, and playback is left alone until it ends.
 	useEffect(() => {
-		if (!isAuthenticated || panelIndex === PANELS.PLAYER || pendingPopups.length === 0) return;
+		if (!isAuthenticated || panelIndex === PANELS.PLAYER || panelIndex === PANELS.YOUTUBE || pendingPopups.length === 0) return;
 		markPopupsRead();
 		setShowServerMessages(true);
 	}, [isAuthenticated, panelIndex, pendingPopups, markPopupsRead]);
@@ -1683,9 +1693,10 @@ const AppContent = (props) => {
 	// at this one's resume point, and a run of items plays as a queue of the kind the first one is.
 	// Over a player already running, the new item takes its place the way the next one would.
 	const playFromRemote = useCallback(async (itemIds, options) => {
+		const links = youTubeLinkRef.current;
 		const loaded = await Promise.all(itemIds.map((id) => api.getItem(id).catch(() => null)));
 		const items = loaded.filter(Boolean);
-		if (!items.length) return;
+		if (!items.length || links !== youTubeLinkRef.current) return;
 		const item = items[Math.min(Math.max(options.startIndex, 0), items.length - 1)];
 		if (isLiveTvChannel(item) && !channelAllowed()) return;
 		const queue = items.filter((entry) => isAudioItem(entry) === isAudioItem(item));
@@ -1701,6 +1712,7 @@ const AppContent = (props) => {
 			return;
 		}
 		await remoteControl.releasePlayer();
+		if (links !== youTubeLinkRef.current) return;
 		setPlayingItem(item);
 		setPlaybackOptions(playOptions);
 		setIsResume(false);
@@ -1731,7 +1743,58 @@ const AppContent = (props) => {
 		document.activeElement?.blur?.();
 		setShowSettingsPanel(false);
 	};
+	// A shared YouTube link. `key` tells a newer link from one still waiting on the player.
+	const [youTube, setYouTube] = useState(null);
+	// The long press menu, or the dialog one of its entries opened.
+	const closeItemMenu = () => {
+		for (let i = 0; i < 3 && itemMenuBackRef.current?.(); i++);
+	};
+	const openYouTube = async (link) => {
+		const key = ++youTubeLinkRef.current;
+		const from = {panel: panelIndex, item: playingItem};
+		clearForRemote();
+		closeItemMenu();
+		setPhotoViewerItem(null);
+		setReading(null);
+		setUnreadableBook(null);
+		setShowShuffleOverlay(false);
+		setShowExitDialog(false);
+		setShowAccountModal(false);
+		setShowServerMessages(false);
+		if (syncPlayDialogOpen) closeSyncPlay();
+		if (updateInfo) dismissUpdate();
+		try {
+			await remoteControl.releasePlayer();
+		} catch (error) {
+			console.warn('[App] Releasing the player failed:', error);
+		}
+		if (key !== youTubeLinkRef.current) return;
+		// Again, for a dialog that had a level of its own to step out of first.
+		closeItemMenu();
+		remoteAppRef.current.showYouTube({...link, key}, from);
+	};
 	remoteAppRef.current = {
+		playYouTube: (link) => {
+			if (!channelAllowed() || document.hidden ||
+				[PANELS.LOGIN, PANELS.ADD_SERVER, PANELS.ADD_USER].includes(panelIndex)) return false;
+			openYouTube(link);
+			return true;
+		},
+		showYouTube: (video, from) => {
+			// The link gives way once the viewer or another client has gone elsewhere, or a gate has
+			// opened. A player it already released must not stay behind.
+			if (panelIndex !== from.panel || playingItem !== from.item || !channelAllowed()) {
+				if (from.item && playingItem === from.item) handlePlayerEnd();
+				return;
+			}
+			setPlayingItem(null);
+			setPlaybackOptions(null);
+			setIsResume(false);
+			setIsPlayerPaused(false);
+			setMusicInBackground(false);
+			setYouTube(video);
+			navigateTo(PANELS.YOUTUBE, panelIndex !== PANELS.PLAYER);
+		},
 		notifyInteraction: dismissScreensaver,
 		wakeScreensaver,
 		goToSearch: (search) => {
@@ -1913,7 +1976,7 @@ const AppContent = (props) => {
 				if (!accept(Date.now())) return;
 				const action = relaunchAction({
 					hidden: document.hidden || pageHiddenRef.current,
-					playing: panelIndexRef.current === PANELS.PLAYER
+					playing: panelIndexRef.current === PANELS.PLAYER || panelIndexRef.current === PANELS.YOUTUBE
 				});
 				pageHiddenRef.current = false;
 				if (action === 'full') relaunchStepsRef.current?.();
@@ -2321,6 +2384,7 @@ const AppContent = (props) => {
 	const showNavBar = panelIndex !== PANELS.LOGIN &&
 		panelIndex !== PANELS.HUB &&
 		panelIndex !== PANELS.PLAYER &&
+		panelIndex !== PANELS.YOUTUBE &&
 		panelIndex !== PANELS.GAME_PLAYER &&
 		panelIndex !== PANELS.GAMES &&
 		panelIndex !== PANELS.GAME_SYSTEM &&
@@ -2611,6 +2675,8 @@ const AppContent = (props) => {
 								</HubBoundary>
 							)}
 						</Panel>
+						{/* The YouTube player's place, drawn after the panels like the player. */}
+						<Panel />
 					</Panels>
 				</Suspense>
 				{/* Its own boundary, so a screen loading for the first time can't swap out music playing behind it. */}
@@ -2643,11 +2709,20 @@ const AppContent = (props) => {
 							onKickoffSwitchChange={setPlayerKickoffSwitch}
 						/>
 					)}
+					{panelIndex === PANELS.YOUTUBE && youTube && (
+						<YouTubePlayer
+							key={youTube.key}
+							videoId={youTube.videoId}
+							startSeconds={youTube.startSeconds}
+							seekStep={settings.seekStep}
+							onClose={handleBack}
+						/>
+					)}
 				</Suspense>
 				{/* Covered screens hide Home rather than unmount it, so going back is instant and lands on
 				the same card. It's let go at sign in and during playback, which wants the memory. */}
 				{panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.GAME_PLAYER &&
-					(!hubRoot || browseSeen || panelIndex === PANELS.BROWSE) && (
+					panelIndex !== PANELS.YOUTUBE && (!hubRoot || browseSeen || panelIndex === PANELS.BROWSE) && (
 					<HomeLayer style={panelIndex === PANELS.BROWSE ? null : hiddenStyle}>
 						<Browse
 							onSelectItem={handleSelectItem}

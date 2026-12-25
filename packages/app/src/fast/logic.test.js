@@ -181,12 +181,24 @@ describe('movies', () => {
 		expect(row(state).title).toBe('Best rated, not watched');
 	});
 
-	test('new data keeps the focus on its movie', () => {
+	test('new data keeps the row and the column', () => {
 		const state = inMovies();
 		goToRow(state, 'New, not watched');
 		press(state, 'RIGHT');
 		changeLibrary(state, {movies: [...MOVIES, movie('m6', 'Fresh', {DateCreated: '2026-12-01'})]});
-		expect(focusOf(state).item.id).toBe('m3');
+		expect(focusOf(state)).toMatchObject({column: 1, item: {id: 'm2'}});
+	});
+
+	test('the focus stays in its row when Continue appears above and goes again', () => {
+		const state = inMovies({movies: MOVIES.filter(({id}) => id !== 'm4')});
+		press(state, 'RIGHT');
+		expect(focusOf(state)).toMatchObject({row: 0, column: 1});
+		setUserData(state, 'm2', {PlaybackPositionTicks: 60 * MIN * 10000});
+		expect(row(state).title).toBe('New, not watched');
+		expect(focusOf(state)).toMatchObject({row: 1, column: 1});
+		setUserData(state, 'm2', {PlaybackPositionTicks: 0, Played: true});
+		expect(row(state).title).toBe('New, not watched');
+		expect(focusOf(state)).toMatchObject({row: 0, column: 0, item: {id: 'm3'}});
 	});
 });
 
@@ -215,6 +227,21 @@ describe('title page', () => {
 		expect(press(state, 'DOWN OK')).toEqual({type: 'person', id: 'p1'});
 		setPerson(state, 'p1', [MOVIES[1], movie('x', 'Elsewhere')]);
 		expect(rowsOf(state)[0].items.map((item) => item.title)).toEqual(['Matrix Reloaded', 'Elsewhere']);
+	});
+
+	test('a movie played for the first time has the focus on Continue', () => {
+		const state = inMovies();
+		goToRow(state, 'New, not watched');
+		expect(press(state, 'OK OK')).toMatchObject({type: 'play', resume: false, movie: {id: 'm2'}});
+		setUserData(state, 'm2', {PlaybackPositionTicks: 60 * MIN * 10000});
+		expect(press(state, 'OK')).toMatchObject({type: 'play', resume: true, movie: {id: 'm2'}});
+	});
+
+	test('a mark keeps the focus when the server refuses it', () => {
+		const state = openFirst();
+		press(state, 'RIGHT RIGHT OK');
+		setUserData(state, 'm4', {Played: false, PlaybackPositionTicks: 60 * MIN * 10000});
+		expect(focusOf(state)).toMatchObject({column: 2, item: {id: 'watched'}});
 	});
 
 	test('the marks change at once', () => {

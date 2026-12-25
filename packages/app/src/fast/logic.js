@@ -259,7 +259,8 @@ export const focusOf = (state, page = top(state)) => {
 	return {row, column, item: rows[row].items[column]};
 };
 
-// Changes the library data and leaves the focus of every open page on the item it was on.
+// Changes the library data and leaves the focus of every open page in its row and column.
+// Only a mark is followed: the column it leaves can become "Play from the beginning".
 export const changeLibrary = (state, changes) => {
 	const kept = state.stack.filter((page) => page.columns && rowsOf(state, page).length).map((page) => {
 		const {row, item} = focusOf(state, page);
@@ -272,8 +273,7 @@ export const changeLibrary = (state, changes) => {
 		const row = rows.findIndex((entry, i) => rowKey(rows, i) === name);
 		if (row < 0) return;
 		page.row = row;
-		const column = rows[row].items.findIndex((item) => item.id === id);
-		if (column >= 0) page.columns[name] = column;
+		if (rows[row].kind === 'action' && (id === 'watched' || id === 'favourite')) page.columns[name] = rows[row].items.findIndex((item) => item.id === id);
 	});
 };
 

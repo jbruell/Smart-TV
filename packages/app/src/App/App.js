@@ -216,7 +216,16 @@ const PANELS = {
 	YOUTUBE: 24
 };
 
-const AppContent = (props) => {
+const LIBRARY_NAMES = {'TV Shows': (library) => library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
+const findLibrary = (libraries, name) =>
+	libraries.find((library) => library.Name === name) ||
+	// The libraries of several servers carry the server's name.
+	libraries.find((library) => library.Name?.startsWith(`${name} (`)) ||
+	libraries.find((library) => LIBRARY_NAMES[name]?.(library));
+
+// `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. Both
+// come from the fast start page. Without them the app starts at its own root and stays.
+const AppContent = ({launch, onExit, ...props}) => {
 	const {isAuthenticated, isLoading, logout, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, hubShell, retryHubShell, leaveHubShell} = useAuth();
 	const {settings, activeTheme, syncOnLogin, updateSettings, loaded: settingsLoaded} = useSettings();
 	const {streamNotification, dismissStreamNotification, pluginInfo} = useSeerr();
@@ -373,6 +382,7 @@ const AppContent = (props) => {
 		if (!isAuthenticated) setPinCheckCount((count) => count + 1);
 	}, [isAuthenticated]);
 	const [setupWizardActive, setSetupWizardActive] = useState(false);
+	const [setupWizardChecked, setSetupWizardChecked] = useState(false);
 	const setupWizardBackRef = useRef(null);
 	const cleanupHandlersRef = useRef(null);
 	const backHandlerRef = useRef(null);
@@ -402,7 +412,8 @@ const AppContent = (props) => {
 	const BookReader = reading ? BOOK_READERS[reading.reader.kind] : null;
 	const [unreadableBook, setUnreadableBook] = useState(null);
 	const {updateInfo, formattedNotes, dismiss: dismissUpdate} = useVersionCheck(
-		isAuthenticated && settings.updateNotificationsEnabled !== false ? 3000 : null
+		// Not over a page that was opened from outside, which is most often the player.
+		isAuthenticated && settings.updateNotificationsEnabled !== false && (!onExit || launch?.type === 'now') ? 3000 : null
 	);
 	const {userId, record: signInPin, account: pinAccount, latest: latestSignInPin, save: saveSignInPin} = useSignInPin();
 	const pinSession = isAuthenticated && userId ? `${userId}:${pinCheckCount}` : null;
@@ -546,12 +557,18 @@ const AppContent = (props) => {
 			setSetupWizardActive(false);
 			return undefined;
 		}
-		if (!settingsLoaded || !user?.Id || connectionState === 'disconnected') return undefined;
+		if (!settingsLoaded || !user?.Id) return undefined;
+		if (connectionState === 'disconnected') {
+			setSetupWizardChecked(true);
+			return undefined;
+		}
 		let cancelled = false;
 		(async () => {
 			const activeServer = await getActiveServer().catch(() => null);
 			const run = await shouldRunSetupWizard(activeServer?.id, serverUrl, user.Id);
-			if (!cancelled && run) setSetupWizardActive(true);
+			if (cancelled) return;
+			if (run) setSetupWizardActive(true);
+			setSetupWizardChecked(true);
 		})();
 		return () => {
 			cancelled = true;
@@ -1015,9 +1032,31 @@ const AppContent = (props) => {
 		return () => window.removeEventListener('keyup', handleKeyUp, true);
 	}, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+	const [launchStep, setLaunchStep] = useState('waiting');
+	const leftRef = useRef(false);
+	const leave = useCallback(() => {
+		if (leftRef.current) return;
+		leftRef.current = true;
+		onExit();
+	}, [onExit]);
+	const signInOnly = launch?.type === 'login';
+	// The root is only passed through on the way to the launched page and back, so it isn't drawn.
+	const rootHidden = Boolean(onExit) && isAuthenticated && launch?.type !== 'now' && launchStep !== 'stay';
+	const atRoot = panelIndex === PANELS.BROWSE || panelIndex === PANELS.HUB;
+	const overlayOpen = showExitDialog || syncPlayDialogOpen || showAccountModal || showServerMessages || showSettingsPanel ||
+		quickLookShown || showShuffleOverlay || Boolean(photoViewerItem) || Boolean(reading) || Boolean(unreadableBook);
+	const leavesOnBack = Boolean(onExit) && !signInOnly && !setupWizardActive && launchStep !== 'open';
+	const leavesAtRoot = Boolean(onExit) && launch?.type === 'now' && panelIndex === rootPanel && !overlayOpen && !updateInfo;
+
 	const remoteAppRef = useRef(null);
 	useEffect(() => {
 		const handleKeyDown = (e) => {
+			if ((leavesOnBack || leavesAtRoot) && !isTvKeyboardVisible() && (isBackKey(e) || isExitKey(e))) {
+				e.preventDefault();
+				e.stopPropagation();
+				leave();
+				return;
+			}
 			// An arrow press means the user is done pointing. Spotlight flips
 			// this itself, but its window listener sits behind components that
 			// stop propagation, and a set pointer flag makes every programmatic
@@ -1164,7 +1203,7 @@ const AppContent = (props) => {
 
 		window.addEventListener('keydown', handleKeyDown, true);
 		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, hubRoot, hubShell]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, hubRoot, hubShell, leavesOnBack, leavesAtRoot, leave]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	// The account stays saved, so it can be chosen again from the picker once its hours are back.
 	const handleTimesUpSwitchUser = useCallback(() => {
@@ -1815,6 +1854,50 @@ const AppContent = (props) => {
 
 	useEffect(() => remoteControl.setAppControls(remoteAppRef), []);
 
+	const openLaunch = () => {
+		switch (launch.type) {
+			case 'channel':
+				return handlePlayChannel(launch.channel, launch.lineup);
+			case 'play':
+				return handlePlay(launch.item, launch.resume, launch.options);
+			case 'library': {
+				const library = findLibrary(libraries, launch.name);
+				return library && handleSelectLibrary(library);
+			}
+			case 'search':
+				return handleOpenSearch();
+			case 'settings':
+				return handleOpenSettings();
+			case 'remote':
+				return remoteAppRef.current[launch.name]?.(...launch.args);
+			default:
+				return undefined;
+		}
+	};
+	const launchReady = Boolean(launch) && launchStep === 'waiting' && atRoot && isAuthenticated && settingsLoaded && authChecked &&
+		Boolean(user?.Id) && !pinPending && !timesUp && setupWizardChecked && !setupWizardActive &&
+		(launch.type !== 'library' || libraries.length > 0);
+	useEffect(() => {
+		if (!launchReady) return;
+		if (signInOnly) {
+			// The fast pages don't take a profile with a PIN. Leaving would only ask for the PIN again.
+			setLaunchStep(isSignInPinEnabled(signInPin) ? 'stay' : 'open');
+			return;
+		}
+		setLaunchStep('sent');
+		// A link that was accepted opens its page a moment later. Anything else has opened by now, or never will.
+		Promise.resolve(openLaunch()).catch(() => {}).then((result) => {
+			if (result !== true) setLaunchStep('open');
+		});
+	}, [launchReady]); // eslint-disable-line react-hooks/exhaustive-deps
+	useEffect(() => {
+		if (launchStep === 'sent' && !atRoot) setLaunchStep('open');
+	}, [launchStep, atRoot]);
+	const launchLeft = rootHidden && launchStep === 'open' && atRoot && !overlayOpen;
+	useEffect(() => {
+		if (launchLeft) leave();
+	}, [launchLeft, leave]);
+
 	const [seerrRequestsTab, setSeerrRequestsTab] = useState('requests');
 
 	const handleOpenSeerrRequests = useCallback(() => {
@@ -2382,6 +2465,7 @@ const AppContent = (props) => {
 	const hasLiveTv = libraries.some(isLiveTvLibrary);
 
 	const showNavBar = panelIndex !== PANELS.LOGIN &&
+		!(rootHidden && atRoot) &&
 		panelIndex !== PANELS.HUB &&
 		panelIndex !== PANELS.PLAYER &&
 		panelIndex !== PANELS.YOUTUBE &&
@@ -2401,6 +2485,7 @@ const AppContent = (props) => {
 
 	return (
 		<div className={css.app} {...props}>
+			{rootHidden && atRoot && !overlayOpen && <div className={css.loading}><LoadingSpinner /></div>}
 			{showNavBar && settings.navbarPosition === 'left' ? (
 				<Sidebar
 					libraries={libraries}
@@ -2656,7 +2741,7 @@ const AppContent = (props) => {
 							)}
 						</Panel>
 						<Panel>
-							{panelIndex === PANELS.HUB && (
+							{!rootHidden && panelIndex === PANELS.HUB && (
 								<HubBoundary onFail={handleHubFailed}>
 									<TVHub
 										active={hubActive}
@@ -2721,7 +2806,7 @@ const AppContent = (props) => {
 				</Suspense>
 				{/* Covered screens hide Home rather than unmount it, so going back is instant and lands on
 				the same card. It's let go at sign in and during playback, which wants the memory. */}
-				{panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.GAME_PLAYER &&
+				{!rootHidden && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.GAME_PLAYER &&
 					panelIndex !== PANELS.YOUTUBE && (!hubRoot || browseSeen || panelIndex === PANELS.BROWSE) && (
 					<HomeLayer style={panelIndex === PANELS.BROWSE ? null : hiddenStyle}>
 						<Browse
@@ -2871,7 +2956,7 @@ const AppContent = (props) => {
 			/>
 			{/* Home only, and unmounted under the screensaver and the full screen overlays so it
 			never keeps animating behind them. */}
-			{panelIndex === PANELS.BROWSE && !showScreensaver && !showShuffleOverlay &&
+			{!rootHidden && panelIndex === PANELS.BROWSE && !showScreensaver && !showShuffleOverlay &&
 				!photoViewerItem && !reading && (
 				<SeasonalTheme theme={settings.seasonalTheme} density={settings.seasonalDensity} follower={settings.seasonalFollower} />
 			)}

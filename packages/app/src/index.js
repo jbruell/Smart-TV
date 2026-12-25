@@ -1,16 +1,11 @@
-/* global ENACT_PACK_ISOMORPHIC, Element */
+/* global Element */
 
 // Boot-critical polyfills — must be the very first import.
 import './polyfills';
 import 'whatwg-fetch';
 
-import {createRoot, hydrateRoot} from 'react-dom/client';
-
-import App, {localeStringsReady} from './App';
 import {isTizen} from './platform';
-import {installRemoteHelpKeys} from './components/RemoteHelp/remoteHelpKeys';
 import {registerKeys, ESSENTIAL_KEY_NAMES, paceArrowKeys} from './utils/keys';
-import {scrollAtPointerEdges} from './utils/pointerEdgeScroll';
 
 const enforceTizenViewport = () => {
 	if (typeof document === 'undefined' || !isTizen()) return;
@@ -47,22 +42,21 @@ if (isTizen()) {
 	registerKeys(ESSENTIAL_KEY_NAMES);
 }
 
-const appElement = (<App />);
+paceArrowKeys();
 
-if (typeof window !== 'undefined') {
-	// First, so the help sheet can hold every key while it's up.
-	installRemoteHelpKeys(window);
-	paceArrowKeys();
-	scrollAtPointerEdges();
-	// The locale strings arrive in their own chunk, so hold the first render until
-	// they land. Otherwise the app paints English and swaps a frame later.
-	localeStringsReady.then(() => {
-		if (ENACT_PACK_ISOMORPHIC) {
-			hydrateRoot(document.getElementById('root'), appElement);
-		} else {
-			createRoot(document.getElementById('root')).render(appElement);
-		}
-	});
+const openApp = (options) => import('./currentApp').then(({mountCurrentApp}) => mountCurrentApp(options));
+const openAppAlone = () => import('./currentApp').then(({mountCurrentApp}) => mountCurrentApp());
+
+if (isTizen()) {
+	const root = document.createElement('div');
+	document.body.appendChild(root);
+	import(/* webpackChunkName: "fast" */ './fast')
+		.then(({start}) => start({root, openApp}))
+		.catch((err) => {
+			console.error('[index] The fast start page failed, opening the full app:', err);
+			root.remove();
+			return openAppAlone();
+		});
+} else {
+	openAppAlone();
 }
-
-export default appElement;

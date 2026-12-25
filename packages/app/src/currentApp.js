@@ -1,0 +1,36 @@
+import {useEffect} from 'react';
+import {createRoot} from 'react-dom/client';
+
+import App, {localeStringsReady} from './App';
+import {installRemoteHelpKeys} from './components/RemoteHelp/remoteHelpKeys';
+import {scrollAtPointerEdges} from './utils/pointerEdgeScroll';
+
+installRemoteHelpKeys(window);
+scrollAtPointerEdges();
+
+const Shown = ({onShown, children}) => {
+	useEffect(onShown, [onShown]);
+	return children;
+};
+
+// Resolves once the app is on the page. The locale strings arrive in their own chunk, so the first render waits
+// for them. Otherwise the app paints English and swaps a frame later.
+export const mountCurrentApp = async ({launch, onExit} = {}) => {
+	await localeStringsReady;
+	const root = createRoot(document.getElementById('root'));
+	let mounted = true;
+	const unmount = () => {
+		if (mounted) root.unmount();
+		mounted = false;
+	};
+	// React can't unmount from inside one of its own effects, which is where onExit comes from.
+	const leave = onExit && (() => setTimeout(() => {
+		if (!mounted) return;
+		unmount();
+		onExit();
+	}, 0));
+	await new Promise((resolve) => {
+		root.render(<Shown onShown={resolve}><App launch={launch} onExit={leave} /></Shown>);
+	});
+	return unmount;
+};

@@ -238,6 +238,7 @@ export const defaultSettings = {
 	kidsPinLockedUntil: 0,
 	serverSortBy: 'name',
 	exitConfirmation: true,
+	fastStart: true,
 	// The TV hub. Kept on this TV and never synced, since it can show before anyone signs in.
 	hubEnabled: false,
 	hubGallery: false,

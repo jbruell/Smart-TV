@@ -70,10 +70,12 @@ describe('restoreSession', () => {
 		expect(mockSet.auth).toHaveBeenCalledWith('u2', 'token-u2');
 	});
 
-	test('after a sign-in the account that signed in counts, and a failure is final', async () => {
+	test('after a sign-in the account that signed in counts, and only a refusal is final', async () => {
 		mockStore.settings = {autoLoginBehavior: 'disabled'};
 		expect((await restoreSession({retry: true})).status).toBe('ok');
 		mockApi.getUserConfiguration.mockRejectedValue(new Error('gone'));
+		expect(await restoreSession({retry: true})).toMatchObject({status: 'offline', user: {Id: 'u1'}});
+		mockApi.getUserConfiguration.mockRejectedValue(Object.assign(new Error('refused'), {status: 401}));
 		expect((await restoreSession({retry: true})).status).toBe('app');
 	});
 

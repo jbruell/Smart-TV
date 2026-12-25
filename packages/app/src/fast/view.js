@@ -1,6 +1,6 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
-	MENU, WINDOW_MS, cellsOf, clock, columnOf, dayName, focusOf, jumpIndex, jumps, minutesLeft, movieById, programAt,
+	MENU, WINDOW_MS, baseOf, cellsOf, clock, columnOf, dayName, focusOf, jumpIndex, jumps, minutesLeft, movieById, programAt,
 	rowsOf, selectedAt, selectedCell, selectedChannel, top, windowFrom
 } from './logic';
 import football from './img/football.jpg';
@@ -143,6 +143,21 @@ const CARDS = {
 		if (item.checked || item.count) setText(create(el, '', 'small'), item.checked ? '✓' : String(item.count));
 	},
 	action: (el, item) => setText(el, item.title)
+};
+
+// What shows until the server has answered.
+export const showConnecting = (root) => {
+	setClass(root, 'fast-root');
+	const page = create(root, 'fast-layer');
+	setText(create(page, 'fast-clock'), clock(Date.now()));
+	setText(create(page, 'fast-title'), 'Connecting to Jellyfin');
+	const hint = create(create(page, 'fast-hint'), '', 'span');
+	setText(create(hint, '', 'b'), 'RETURN');
+	setText(create(hint, '', 'span'), 'Close Moonfin');
+	return () => {
+		root.removeChild(page);
+		root.className = '';
+	};
 };
 
 export const createView = (root) => {
@@ -343,7 +358,7 @@ export const createView = (root) => {
 			delete channelRows[i];
 		});
 		for (let i = Math.max(0, at - 7); near(i); i++) {
-			const stamp = `${channels[i].Id}|${from}|${programAt(state.programs, channels[i], state.now)?.id}`;
+			const stamp = `${channels[i].Id}|${baseOf(state.now)}|${from}|${programAt(state.programs, channels[i], state.now)?.id}`;
 			const drawn = channelRows[i];
 			if (drawn?.stamp === stamp) continue;
 			const next = buildChannel(state, channels[i], from);
@@ -380,7 +395,7 @@ export const createView = (root) => {
 		drawChannels(state);
 		const jump = drawJumps(state);
 
-		setText(title, program ? program.title : 'No programme');
+		setText(title, program ? program.title : state.channels.length ? 'No programme' : 'No channels');
 		if (program) {
 			setText(status, running ? (program.live ? 'Live' : 'On now') : dayName(program.start, state.now));
 			setText(details, DOT + joined([
@@ -394,7 +409,7 @@ export const createView = (root) => {
 		} else {
 			setText(status, '');
 			setText(details, channel ? `${channel.Name}${DOT}from ${clock(cell.start)}` : state.lineups[state.live.group].name);
-			setText(overview, 'The guide has no programme at this time.');
+			setText(overview, state.channels.length ? 'The guide has no programme at this time.' : 'The server sent no channels. Trying again.');
 		}
 
 		const [color, ink] = COLORS[program?.sport] || NEUTRAL;

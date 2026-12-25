@@ -7,6 +7,10 @@ const mockApi = {setWatched: jest.fn(), setFavorite: jest.fn()};
 const mockSocket = {open: false, listeners: new Set()};
 const mockRemote = {ref: null, bound: false};
 const mockExitApp = jest.fn();
+const mockSmartHub = {
+	tile: null,
+	read: () => mockSmartHub.tile && window.dispatchEvent(new window.CustomEvent('moonfin:deepLink', {detail: mockSmartHub.tile}))
+};
 
 jest.mock('./session', () => mockSession);
 jest.mock('../services/jellyfinApi', () => ({
@@ -30,6 +34,7 @@ jest.mock('../services/remoteControl', () => ({
 	reset: () => { mockRemote.bound = false; }
 }));
 jest.mock('../services/userDataSync', () => ({reset: () => {}, bindTo: () => {}}));
+jest.mock('@moonfin/platform-tizen/smarthub', () => ({handleDeepLink: () => mockSmartHub.read()}));
 jest.mock('../utils/appLifecycle', () => ({exitApp: () => mockExitApp()}));
 
 const {start} = require('./index');
@@ -118,6 +123,7 @@ beforeEach(() => {
 	mockApi.setWatched.mockReset().mockResolvedValue({});
 	mockApi.setFavorite.mockReset().mockResolvedValue({});
 	mockExitApp.mockReset();
+	mockSmartHub.tile = null;
 	mockSocket.listeners.clear();
 });
 afterEach(() => {
@@ -150,6 +156,95 @@ describe('who gets the fast pages', () => {
 		await leaveApp();
 		expect(openApp).toHaveBeenCalledTimes(2);
 		expect(openApp.mock.calls[1][0]?.onExit).toBeUndefined();
+	});
+});
+
+describe('a slow or empty server', () => {
+	test.each(['RETURN', 'EXIT'])('while the server is slow the screen says so, and %s closes the app', async (name) => {
+		mockSession.restoreSession.mockReturnValue(new Promise(() => {}));
+		start({root, openApp});
+		await settle(0);
+		expect(root.textContent).toMatch(/20:34.*Connecting to Jellyfin.*RETURN/);
+		await press(name);
+		expect(mockExitApp).toHaveBeenCalledTimes(1);
+	});
+
+	test('the wait ends with the first page, and RETURN then asks first', async () => {
+		let answer;
+		mockSession.loadGuide.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+		await begin();
+		expect(root.textContent).toContain('Connecting to Jellyfin');
+		answer({channels, programs});
+		await settle(20);
+		expect(root.textContent).not.toContain('Connecting to Jellyfin');
+		await press('RETURN');
+		expect(mockExitApp).not.toHaveBeenCalled();
+	});
+
+	test('the wait does not cover the full app or take its keys', async () => {
+		await begin({status: 'app'});
+		expect(root.childNodes).toHaveLength(0);
+		expect(root.className).toBe('');
+		await press('RETURN');
+		expect(mockExitApp).not.toHaveBeenCalled();
+	});
+
+	test('a guide without channels says so, keeps the menu in reach and is asked for again', async () => {
+		mockSession.loadGuide.mockResolvedValue({channels: [], programs: {}});
+		await begin();
+		expect($('[data-fast-page]').textContent).toContain('The server sent no channels');
+		expect(focused().textContent).toBe('On now');
+		await press('LEFT');
+		expect(focused().dataset.menuItem).toBe('Live TV');
+		await press('RIGHT');
+		mockSession.loadGuide.mockResolvedValue({channels, programs});
+		await settle(31000);
+		await press('RIGHT');
+		expect(focused().textContent).toBe('News c0');
+	});
+
+	test('the focus stays when the half hour turns on a channel without a guide', async () => {
+		await begin();
+		await press('LEFT DOWN OK UP RIGHT DOWN');
+		for (let i = 0; i < 39; i++) await press('DOWN');
+		await settle(27 * MIN);
+		expect(focused().closest('[data-channel-row]').dataset.channelRow).toBe('c39');
+	});
+});
+
+describe('Smart Hub tiles', () => {
+	const tile = {id: 'm5', type: 'movie', serverId: 's1'};
+
+	test('a start from a tile opens its title once, without a wait for the guide', async () => {
+		mockSmartHub.tile = tile;
+		mockSession.loadGuide.mockReturnValue(new Promise(() => {}));
+		await begin();
+		await settle(50);
+		expect(launches()).toEqual([{type: 'tile', tile}]);
+		await leaveApp();
+		expect($('[data-fast-page="live"]')).not.toBeNull();
+		await settle(50);
+		expect(openApp).toHaveBeenCalledTimes(1);
+	});
+
+	test('a tile chosen during playback closes the player and opens its title', async () => {
+		await begin();
+		await press('OK');
+		await settle(50);
+		mockSmartHub.tile = tile;
+		window.dispatchEvent(new window.Event('appcontrol'));
+		await settle(50);
+		expect(unmount).toHaveBeenCalledTimes(1);
+		expect(launches()).toEqual([expect.objectContaining({type: 'channel'}), {type: 'tile', tile}]);
+	});
+
+	test('the full app opens the tile when it does the sign-in, and the fast pages leave it', async () => {
+		mockSmartHub.tile = tile;
+		await begin({status: 'login'});
+		mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {}});
+		await leaveApp();
+		await settle(50);
+		expect(launches()).toEqual([{type: 'login'}]);
 	});
 });
 
@@ -394,6 +489,21 @@ describe('the way into the full app and back', () => {
 		expect(openApp).toHaveBeenCalledTimes(2);
 		expect(openApp.mock.calls[1][0]?.onExit).toBeUndefined();
 		expect(root.style.display).toBe('none');
+	});
+
+	test('without an answer after the player the pages stay, and a later refusal ends them', async () => {
+		await begin();
+		await press('OK');
+		await settle(50);
+		mockSession.restoreSession.mockResolvedValue({status: 'offline', user: {Id: 'u1'}, settings: {}});
+		await leaveApp();
+		expect(openApp).toHaveBeenCalledTimes(1);
+		await press('DOWN');
+		expect(focused().textContent).toBe('News c1');
+		mockSession.restoreSession.mockResolvedValue({status: 'app'});
+		await settle(61000);
+		expect(openApp).toHaveBeenCalledTimes(2);
+		expect(openApp.mock.calls[1][0]?.onExit).toBeUndefined();
 	});
 
 	test('a link from the phone opens the full app, which gets the socket for itself', async () => {

@@ -30,6 +30,7 @@ import {applyPerfTier} from '../utils/perfTier';
 import {isLiveTvChannel, isLiveTvLibrary} from '../utils/liveTvLibrary';
 import {OLED_TUNING} from '../utils/oledMode';
 import {isTizen} from '../platform';
+import {autoLoginOf} from '../fast/session';
 import {initVideo, cleanupVideoElement, setupVisibilityHandler, setupPlatformLifecycle} from '../services/video';
 import {activateApp, exitApp} from '../utils/appLifecycle';
 import {SettingsProvider} from '../context/SettingsContext';
@@ -172,6 +173,11 @@ class HubBoundary extends Component {
 // When the app started, for the relaunch filter's cold start window.
 const COLD_START_AT = Date.now();
 
+const SMART_HUB_MS = 10 * 60000;
+// The app can mount many times in one start.
+let smartHubUpdatedAt = 0;
+let startTileRead = false;
+
 const PanelLoader = () => (
 	<div className={css.panelLoader}>
 		<LoadingSpinner />
@@ -226,7 +232,8 @@ const findLibrary = (libraries, name) =>
 // `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. Both
 // come from the fast start page. Without them the app starts at its own root and stays.
 const AppContent = ({launch, onExit, ...props}) => {
-	const {isAuthenticated, isLoading, logout, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, hubShell, retryHubShell, leaveHubShell} = useAuth();
+	const {isAuthenticated, isLoading, logout, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, hubShell, retryHubShell, leaveHubShell, switchUser} = useAuth();
+	const fromFastPages = Boolean(onExit) && launch?.type !== 'login';
 	const {settings, activeTheme, syncOnLogin, updateSettings, loaded: settingsLoaded} = useSettings();
 	const {streamNotification, dismissStreamNotification, pluginInfo} = useSeerr();
 	const {pendingPopups, markPopupsRead} = useServerMessages();
@@ -851,10 +858,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 			removeVisibilityHandler = setupVisibilityHandler(handleVisibilityHidden, handleVisibilityVisible);
 		}).catch(() => {});
 
-		if (isTizen()) {
-			import('@moonfin/platform-tizen/smarthub').then(m => m.initSmartHub()).catch(() => {});
-		}
-
 		cleanupHandlersRef.current = () => {
 			window.removeEventListener('beforeunload', handleBeforeUnload);
 			window.removeEventListener('pagehide', handlePageHide);
@@ -884,15 +887,29 @@ const AppContent = ({launch, onExit, ...props}) => {
 	}, [user?.Id, isAuthenticated]);
 
 
+	// The fast pages are signed in already, also when the settings ask for a sign-in at each start.
+	const [resuming, setResuming] = useState(fromFastPages);
 	useEffect(() => {
-		if (!isLoading && !authChecked) {
+		if (!resuming || isLoading || !settingsLoaded) return;
+		if (isAuthenticated || autoLoginOf(settings) !== 'disabled') {
+			setResuming(false);
+			return;
+		}
+		getActiveServer()
+			.then((account) => account && switchUser(account.serverId, account.userId))
+			.catch(() => {})
+			.then(() => setResuming(false));
+	}, [resuming, isLoading, settingsLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+	useEffect(() => {
+		if (!isLoading && !authChecked && !resuming) {
 			setAuthChecked(true);
 			// A cold start with an unreachable server opens the hub's shell instead of sign-in.
 			if (isAuthenticated || hubShell) {
 				setPanelIndex(rootPanelRef.current);
 			}
 		}
-	}, [isLoading, isAuthenticated, authChecked, hubShell]);
+	}, [isLoading, isAuthenticated, authChecked, hubShell, resuming]);
 
 	// Home mounts at its first visit while the hub is the root, so it does not load its rows unseen.
 	const [browseSeen, setBrowseSeen] = useState(false);
@@ -1054,6 +1071,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 			if ((leavesOnBack || leavesAtRoot) && !isTvKeyboardVisible() && (isBackKey(e) || isExitKey(e))) {
 				e.preventDefault();
 				e.stopPropagation();
+				if (isBackKey(e) && itemMenuBackRef.current?.()) return;
 				leave();
 				return;
 			}
@@ -1310,20 +1328,63 @@ const AppContent = ({launch, onExit, ...props}) => {
 
 	const handleAutoPlayed = useCallback(() => setDetailsAutoPlay(false), []);
 
+	// The fast pages take the tiles themselves and open them as a launch.
 	useEffect(() => {
+		if (fromFastPages) {
+			startTileRead = true;
+			return undefined;
+		}
 		const onDeepLink = (e) => setDeepLink(e.detail || null);
 		window.addEventListener('moonfin:deepLink', onDeepLink);
-		return () => window.removeEventListener('moonfin:deepLink', onDeepLink);
-	}, []);
+		let cancelled = false;
+		let readTile = null;
+		if (isTizen()) {
+			import('@moonfin/platform-tizen/smarthub').then(({handleDeepLink}) => {
+				if (cancelled) return;
+				readTile = handleDeepLink;
+				window.addEventListener('appcontrol', readTile);
+				if (!startTileRead) readTile();
+				startTileRead = true;
+			}).catch(() => {});
+		}
+		return () => {
+			cancelled = true;
+			window.removeEventListener('moonfin:deepLink', onDeepLink);
+			if (readTile) window.removeEventListener('appcontrol', readTile);
+		};
+	}, [fromFastPages]);
+
+	useEffect(() => {
+		if (!isTizen() || !isAuthenticated) return undefined;
+		let cancelled = false;
+		let timer = null;
+		Promise.all([import('@moonfin/platform-tizen/smarthub'), import('@moonfin/platform-tizen/deviceProfile')]).then(([{runSmartViewUpdate}, {detectTizenVersion}]) => {
+			if (cancelled || detectTizenVersion() <= 3) return;
+			const update = () => {
+				smartHubUpdatedAt = Date.now();
+				runSmartViewUpdate();
+			};
+			if (Date.now() - smartHubUpdatedAt >= SMART_HUB_MS) update();
+			timer = setInterval(update, SMART_HUB_MS);
+		}).catch(() => {});
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [isAuthenticated]);
+
+	const openTile = (tile) => {
+		if (tile.serverId && user.ServerId && tile.serverId !== user.ServerId) return;
+		handleSelectItem({Id: tile.id, Type: tile.type === 'episode' ? 'Episode' : 'Movie'}, settings.continueWatchingDefaultAction === 'play');
+	};
 
 	// The tiles are Continue Watching and Next Up, so they go where those cards go on Home. A tile
 	// left from another server is dropped.
 	useEffect(() => {
 		if (!deepLink?.id || !isAuthenticated || !settingsLoaded || !user || pinPending || timesUp) return;
 		setDeepLink(null);
-		if (deepLink.serverId && user.ServerId && deepLink.serverId !== user.ServerId) return;
-		handleSelectItem({Id: deepLink.id, Type: deepLink.type === 'episode' ? 'Episode' : 'Movie'}, settings.continueWatchingDefaultAction === 'play');
-	}, [deepLink, isAuthenticated, settingsLoaded, user, pinPending, timesUp, handleSelectItem, settings.continueWatchingDefaultAction]);
+		openTile(deepLink);
+	}, [deepLink, isAuthenticated, settingsLoaded, user, pinPending, timesUp, handleSelectItem, settings.continueWatchingDefaultAction]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const handleViewPhoto = useCallback((item, siblings) => {
 		setPhotoViewerItem(item);
@@ -1868,6 +1929,8 @@ const AppContent = ({launch, onExit, ...props}) => {
 				return handleOpenSearch();
 			case 'settings':
 				return handleOpenSettings();
+			case 'tile':
+				return openTile(launch.tile);
 			case 'remote':
 				return remoteAppRef.current[launch.name]?.(...launch.args);
 			default:

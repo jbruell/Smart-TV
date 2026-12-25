@@ -1,5 +1,5 @@
 import {
-	cellsOf, changeLibrary, createState, focusOf, key, lineups, movieRows, parseMovie, parseProgram, rowsOf, selectedCell, setPerson,
+	cellsOf, changeGuide, changeLibrary, createState, focusOf, key, lineups, movieRows, parseMovie, parseProgram, rowsOf, selectedCell, setPerson,
 	setUserData, tintOf, top, windowFrom
 } from './logic';
 
@@ -253,6 +253,30 @@ describe('title page', () => {
 		expect(focusOf(state).item.title).toBe('Remove favourite');
 		setUserData(state, 'm4', {IsFavorite: false});
 		expect(focusOf(state).item.title).toBe('Add to favourites');
+	});
+});
+
+describe('a new guide', () => {
+	test('with fewer bouquets and channels the selection stays inside it', () => {
+		const state = stateWith();
+		press(state, 'LEFT DOWN DOWN OK DOWN DOWN');
+		expect(state.live).toMatchObject({group: 2, channel: 2});
+		changeGuide(state, {channels: CHANNELS.slice(1, 3), programs: PROGRAMS});
+		expect(state.live).toMatchObject({group: 2, channel: 0});
+		changeGuide(state, {channels: CHANNELS.slice(1, 2), programs: PROGRAMS});
+		expect(state.live).toMatchObject({group: 1, channel: 0});
+		changeGuide(state, {channels: [], programs: {}});
+		expect(state.live).toMatchObject({group: 0, channel: 0});
+		press(state, 'LEFT');
+		expect(state.menu).toBe(true);
+	});
+
+	test('the focus moves to the last channel that is still on', () => {
+		const state = stateWith();
+		press(state, 'DOWN');
+		state.now += 121 * MIN;
+		changeGuide(state);
+		expect(selectedCell(state).program.title).toBe('Film');
 	});
 });
 

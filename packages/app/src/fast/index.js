@@ -6,7 +6,7 @@ import {exitApp} from '../utils/appLifecycle';
 import {changeGuide, changeLibrary, createState, key, movieById, setPerson, setUserData, top} from './logic';
 import {loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, restoreSession} from './session';
 import {afterFrame, createSpeed} from './speed';
-import {createView} from './view';
+import {createView, showConnecting} from './view';
 
 const HOUR = 60 * 60000;
 const FIRST_GUIDE = 4 * HOUR;
@@ -32,9 +32,26 @@ const closeOnBackOf = (settings) => {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const openPages = async ({root, openApp, user, settings}) => {
-	const view = createView(root);
-	const speed = createSpeed(root);
+// Until the pages or the full app show. RETURN and EXIT work before the server has answered.
+const waitAt = (root) => {
+	// The styles are in rem and the full app may have scaled the page.
+	document.documentElement.style.fontSize = '24px';
+	let hide = showConnecting(root);
+	const onKeyDown = (e) => {
+		if (!['RETURN', 'EXIT'].includes(nameOf(e.keyCode))) return;
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		if (!e.repeat) exitApp();
+	};
+	window.addEventListener('keydown', onKeyDown, true);
+	return () => {
+		window.removeEventListener('keydown', onKeyDown, true);
+		hide?.();
+		hide = null;
+	};
+};
+
+const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, readTile}) => {
 	const startedAt = Date.now();
 	let guide = {channels: [], programs: {}};
 	let guideAt = 0;
@@ -47,15 +64,35 @@ const openPages = async ({root, openApp, user, settings}) => {
 	let held = null;
 	let carried = false;
 	let stopListening = [];
+	// The Smart Hub tile that still has to open, and the way to close the full app for it.
+	let tile = null;
+	let closeApp = null;
+	// The last launch after which the server could not be asked about the account.
+	let unchecked = null;
 
-	// The styles are in rem and the full app may have scaled the page.
-	document.documentElement.style.fontSize = '24px';
+	const onTile = (e) => {
+		tile = e.detail;
+		if (!away) openTile(); // eslint-disable-line no-use-before-define
+		else closeApp?.();
+	};
+	const readFirstTile = (e) => {
+		tile = e.detail;
+	};
+	if (readTile) {
+		window.addEventListener('moonfin:deepLink', readFirstTile);
+		smartHub?.handleDeepLink();
+		window.removeEventListener('moonfin:deepLink', readFirstTile);
+	}
 	try {
-		guide = await loadGuide(startedAt, startedAt + FIRST_GUIDE);
+		// A tile opens its title without the wait for the guide, which loads behind it.
+		if (!tile) guide = await loadGuide(startedAt, startedAt + FIRST_GUIDE);
 	} catch (err) {
 		console.warn('[fast] The guide did not load:', err);
 		guideFailed = true;
 	}
+	stopWaiting();
+	const view = createView(root);
+	const speed = createSpeed(root);
 	const state = createState({now: Date.now(), ...guide, closeOnBack: closeOnBackOf(settings)});
 
 	const draw = () => {
@@ -70,7 +107,7 @@ const openPages = async ({root, openApp, user, settings}) => {
 	const loadFullGuide = async () => {
 		const now = Date.now();
 		const next = await loadGuide(now, now + FULL_GUIDE);
-		guideAt = now;
+		guideAt = next.channels.length ? now : 0;
 		await atRest();
 		state.now = Date.now();
 		changeGuide(state, next);
@@ -87,6 +124,7 @@ const openPages = async ({root, openApp, user, settings}) => {
 		if (loading) return;
 		loading = true;
 		try {
+			if (unchecked) await checkAfterApp(unchecked); // eslint-disable-line no-use-before-define
 			if (Date.now() - guideAt > GUIDE_KEPT) await loadFullGuide();
 			if (!state.movies.length) await loadLibrary();
 			if (!boxesLoaded) {
@@ -176,6 +214,8 @@ const openPages = async ({root, openApp, user, settings}) => {
 		window.removeEventListener('keydown', onKeyDown, true); // eslint-disable-line no-use-before-define
 		window.removeEventListener('keyup', onKeyUp, true); // eslint-disable-line no-use-before-define
 		document.removeEventListener('visibilitychange', onVisibility); // eslint-disable-line no-use-before-define
+		window.removeEventListener('moonfin:deepLink', onTile);
+		if (smartHub) window.removeEventListener('appcontrol', smartHub.handleDeepLink);
 		clearInterval(ticker); // eslint-disable-line no-use-before-define
 		view.destroy();
 		root.style.display = 'none';
@@ -185,7 +225,9 @@ const openPages = async ({root, openApp, user, settings}) => {
 	const checkAfterApp = async (launch) => {
 		const session = await restoreSession({retry: true});
 		if (away) return;
-		if (session?.status && session.status !== 'ok') {
+		const offline = session?.status === 'offline';
+		unchecked = offline ? launch : null;
+		if (session?.status && session.status !== 'ok' && !offline) {
 			await openAppForGood();
 			return;
 		}
@@ -193,6 +235,7 @@ const openPages = async ({root, openApp, user, settings}) => {
 			window.location.reload();
 			return;
 		}
+		if (offline) return;
 		if (session?.settings) state.closeOnBack = closeOnBackOf(session.settings);
 		if (launch.type === 'play') await readTitle(launch.item.Id);
 		else if (launch.type !== 'channel') await loadLibrary();
@@ -206,16 +249,17 @@ const openPages = async ({root, openApp, user, settings}) => {
 		await new Promise(afterFrame);
 		unlisten();
 		let left = false;
+		let unmount;
+		const onExit = () => {
+			if (left) return;
+			left = true;
+			closeApp = null;
+			show();
+			if (tile) openTile(); // eslint-disable-line no-use-before-define
+			else checkAfterApp(launch).catch((err) => console.warn('[fast] The check after the app failed:', err));
+		};
 		try {
-			await openApp({
-				launch,
-				onExit: () => {
-					if (left) return;
-					left = true;
-					show();
-					checkAfterApp(launch).catch((err) => console.warn('[fast] The check after the app failed:', err));
-				}
-			});
+			unmount = await openApp({launch, onExit});
 		} catch (err) {
 			console.error('[fast] The full app did not open:', err);
 			left = true;
@@ -226,6 +270,16 @@ const openPages = async ({root, openApp, user, settings}) => {
 		if (left) return;
 		root.style.display = 'none';
 		if (launch.type !== 'remote') speed.app();
+		closeApp = () => {
+			unmount();
+			onExit();
+		};
+		if (tile) closeApp();
+	};
+	const openTile = () => {
+		const launch = {type: 'tile', tile};
+		tile = null;
+		return handOff(launch);
 	};
 
 	const run = (command, before) => {
@@ -332,26 +386,34 @@ const openPages = async ({root, openApp, user, settings}) => {
 		draw();
 		refresh();
 	}, TICK_MS);
+	window.addEventListener('moonfin:deepLink', onTile);
+	if (smartHub) window.addEventListener('appcontrol', smartHub.handleDeepLink);
 	listen();
+	if (tile) openTile();
 	refresh();
 };
 
-export const start = async ({root, openApp}) => {
-	const session = await restoreSession();
-	if (session.status === 'ok') {
-		await openPages({root, openApp, ...session});
-		return;
+const begin = async ({root, openApp, smartHubLoaded, retry = false}) => {
+	const stopWaiting = waitAt(root);
+	try {
+		const session = await restoreSession({retry});
+		if (session.status === 'ok') {
+			// After a sign-in the full app has already opened the tile of the start.
+			await openPages({root, openApp, ...session, stopWaiting, smartHub: await smartHubLoaded, readTile: !retry});
+		} else if (session.status === 'login' && !retry) {
+			await openApp({
+				launch: {type: 'login'},
+				onExit: () => begin({root, openApp, smartHubLoaded, retry: true}).catch((err) => {
+					console.warn('[fast] The fast pages failed after the sign-in:', err);
+					return openApp({});
+				})
+			});
+		} else await openApp({});
+	} finally {
+		stopWaiting();
 	}
-	if (session.status !== 'login') {
-		await openApp({});
-		return;
-	}
-	await openApp({
-		launch: {type: 'login'},
-		onExit: async () => {
-			const again = await restoreSession({retry: true}).catch(() => null);
-			if (again?.status === 'ok') await openPages({root, openApp, ...again});
-			else await openApp({});
-		}
-	});
 };
+
+export const start = ({root, openApp}) => begin({
+	root, openApp, smartHubLoaded: import('@moonfin/platform-tizen/smarthub').catch(() => null)
+});

@@ -284,7 +284,7 @@ const show = (state, stack) => {
 const open = (state, page) => show(state, [...state.stack, {row: 0, columns: {}, ...page}]);
 const up = (state) => show(state, state.stack.slice(0, -1));
 
-const baseOf = (now) => Math.floor(now / HALF_HOUR) * HALF_HOUR;
+export const baseOf = (now) => Math.floor(now / HALF_HOUR) * HALF_HOUR;
 const resetLive = (state) => {
 	state.live.at = 0;
 	state.live.from = 0;
@@ -302,8 +302,10 @@ export const changeGuide = (state, changes) => {
 		const list = state.programs[id];
 		return list.length ? Math.max(end, list[list.length - 1].end) : end;
 	}, 0);
+	const {live} = state;
+	live.group = clamp(live.group, state.lineups.length);
 	const at = before ? lineupOf(state).findIndex((channel) => channel.Id === before.Id) : -1;
-	if (at >= 0) state.live.channel = at;
+	live.channel = at >= 0 ? at : clamp(live.channel, lineupOf(state).length);
 };
 
 export const createState = ({now, channels = [], programs = {}, movies = [], boxes = [], details = {}, closeOnBack}) => {
@@ -404,6 +406,7 @@ const liveKey = (state, name) => {
 	const {live} = state;
 	const channels = lineupOf(state);
 	const groups = state.lineups.length;
+	if (live.zone === 'grid' && !channels.length) live.zone = 'groups';
 	if (live.zone === 'groups') {
 		if (name === 'UP' || name === 'DOWN') {
 			live.group = clamp(live.group + (name === 'UP' ? -1 : 1), groups);
@@ -422,10 +425,6 @@ const liveKey = (state, name) => {
 			showTime(state, all[live.jump].at, true);
 		}
 		if (name === 'DOWN' || name === 'OK') live.zone = 'grid';
-		return null;
-	}
-	if (!channels.length) {
-		if (name === 'LEFT') live.zone = 'groups';
 		return null;
 	}
 	live.channel = clamp(live.channel, channels.length);

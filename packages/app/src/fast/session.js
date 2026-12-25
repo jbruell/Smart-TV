@@ -5,10 +5,10 @@ import {getBlockedRatings, loadParentalControls, parentalScopeKey, setParentalSc
 import {isKidsMode} from '../utils/kidsMode';
 import {channelComparator} from '../utils/liveTvGuide';
 import {isSignInPinEnabled, refreshSignInPin, signInPinFor} from '../utils/signInPin';
-import {profileUnrestricted} from '../utils/tvHubRoot';
+import {isAuthRejection, profileUnrestricted} from '../utils/tvHubRoot';
 import {parseMovie, parseProgram, tintOf} from './logic';
 
-const autoLoginOf = (settings) => (settings.alwaysAuthenticate === true
+export const autoLoginOf = (settings) => (settings.alwaysAuthenticate === true
 	? 'disabled'
 	: settings.autoLoginBehavior || (settings.autoLogin === false ? 'disabled' : 'lastUser'));
 
@@ -22,7 +22,8 @@ const savedAccount = async (settings, behavior) => {
 };
 
 // 'ok': signed in, the fast pages may show. 'login': the full app has to sign in first. 'app': this setup or
-// profile stays with the full app. With `retry` the full app has just signed in, so a failure is final.
+// profile stays with the full app. With `retry` the full app has just signed in, so a refusal is final, and
+// 'offline' says that the server gave no answer.
 export const restoreSession = async ({retry = false} = {}) => {
 	await initStorage();
 	await initDeviceId();
@@ -51,7 +52,7 @@ export const restoreSession = async ({retry = false} = {}) => {
 		]);
 	} catch (err) {
 		console.warn('[fast] The saved sign-in did not work:', err);
-		return failed;
+		return retry && !isAuthRejection(err) ? result('offline', {Id: userId}) : failed;
 	}
 	setParentalScope(parentalScopeKey(url, userId));
 	const open = profileUnrestricted({

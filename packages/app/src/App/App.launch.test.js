@@ -16,6 +16,11 @@ const mockWizard = {run: false, done: null};
 const mockLibrary = {props: null};
 const mockBrowse = {mounts: 0};
 const mockReleasePlayer = jest.fn(() => Promise.resolve());
+const mockTizen = {on: false};
+const mockSmartHub = {
+	update: jest.fn(), tile: null,
+	read: () => mockSmartHub.tile && window.dispatchEvent(new window.CustomEvent('moonfin:deepLink', {detail: mockSmartHub.tile}))
+};
 
 jest.mock('react/jsx-dev-runtime', () => {
 	const React = require('react');
@@ -93,7 +98,7 @@ jest.mock('../services/video', () => ({
 	initVideo: () => Promise.resolve(), cleanupVideoElement: () => {}, setupVisibilityHandler: () => () => {},
 	setupPlatformLifecycle: () => () => {}
 }));
-jest.mock('../services/multiServerManager', () => ({getActiveServer: () => Promise.resolve(null)}));
+jest.mock('../services/multiServerManager', () => ({getActiveServer: () => Promise.resolve({serverId: 's1', userId: 'u1'})}));
 jest.mock('../services/tvHub', () => ({
 	useTVHubData: () => mockHubData,
 	KickoffNotice: jest.requireActual('../services/tvHub/KickoffNotice').KickoffNotice
@@ -106,7 +111,12 @@ jest.mock('../utils/homeReady', () => ({afterHomeReady: () => Promise.resolve()}
 jest.mock('../theme/themeSpec', () => ({buildThemeCssVars: () => ({}), resolveFocusBorderColor: () => '#fff', toRgbTriplet: () => '0, 0, 0'}));
 jest.mock('../theme/themeOverrides', () => ({applyThemeOverrides: () => {}}));
 jest.mock('../theme/overlayColors', () => ({resolveOverlayColor: () => '#000'}));
-jest.mock('../platform', () => ({isTizen: () => false, isWebOS: () => false, getPlatform: () => 'tizen'}));
+jest.mock('@moonfin/platform-tizen/smarthub', () => ({
+	runSmartViewUpdate: () => mockSmartHub.update(),
+	handleDeepLink: () => mockSmartHub.read()
+}));
+jest.mock('@moonfin/platform-tizen/deviceProfile', () => ({detectTizenVersion: () => 4}));
+jest.mock('../platform', () => ({isTizen: () => mockTizen.on, isWebOS: () => false, getPlatform: () => 'tizen'}));
 
 function mockStub (name) {
 	const Stub = () => <div data-testid={name} />;
@@ -160,6 +170,7 @@ jest.mock('../views/SetupWizard', () => ({__esModule: true, default: ({onDone}) 
 	return <div data-testid="wizard" />;
 }}));
 jest.mock('../views/LiveTV', () => ({__esModule: true, default: () => <div data-testid="livetv" />}));
+jest.mock('../views/Details', () => ({__esModule: true, default: ({itemId}) => <div data-testid="details" data-item={itemId} />}));
 jest.mock('../views/Settings', () => mockStub('settings'));
 jest.mock('../views/Search', () => mockStub('search'));
 jest.mock('../views/Settings/achievements/achievementIcons', () => ({achievementIconPath: () => ''}));
@@ -260,6 +271,10 @@ beforeEach(() => {
 	mockGates.timesUp = false;
 	mockExitApp.mockClear();
 	onExit.mockClear();
+	mockMenu.open = false;
+	mockTizen.on = false;
+	mockSmartHub.tile = null;
+	mockSmartHub.update.mockClear();
 	mockWizard.run = false;
 	mockBrowse.mounts = 0;
 	mockReleasePlayer.mockClear();
@@ -271,6 +286,28 @@ const CHANNEL = {Id: 'c1', Name: 'One', Type: 'TvChannel'};
 const LINEUP = [CHANNEL, {Id: 'c2', Name: 'Two', Type: 'TvChannel'}];
 const TUNE = {type: 'channel', channel: CHANNEL, lineup: LINEUP};
 const LIBRARIES = [{Id: 'l1', Name: 'Anime', CollectionType: 'tvshows'}, {Id: 'l2', Name: 'Shows', CollectionType: 'tvshows'}];
+
+const TILE = {id: 'm5', type: 'movie', serverId: 's1'};
+
+// First in the file, since the tile of the start is read once for all mounts.
+test('the full app alone opens the tile of the start once, and each later tile', async () => {
+	mockTizen.on = true;
+	mockSmartHub.tile = TILE;
+	const mountAlone = async () => {
+		view = render(<AppContent />);
+		await flush();
+		await flush();
+	};
+	await mountAlone();
+	expect(screen.getByTestId('details').dataset.item).toBe('m5');
+	view.unmount();
+	await mountAlone();
+	expect(screen.queryByTestId('details')).toBeNull();
+	mockSmartHub.tile = {...TILE, id: 'm6'};
+	await act(async () => { window.dispatchEvent(new window.Event('appcontrol')); });
+	await flush();
+	expect(screen.getByTestId('details').dataset.item).toBe('m6');
+});
 
 describe.each([['Home', false], ['the TV hub', true]])('with %s as the root', (name, hubEnabled) => {
 	const root = hubEnabled ? 'hub' : 'browse';
@@ -407,6 +444,85 @@ test('after a sign-in the app gives way to the fast pages', async () => {
 	signIn();
 	await update({type: 'login'});
 	expect(onExit).toHaveBeenCalledTimes(1);
+});
+
+test('RETURN closes an open item menu on the root before it leaves', async () => {
+	await mount({type: 'now'});
+	mockMenu.open = true;
+	await press(BACK);
+	expect(mockMenu.open).toBe(false);
+	expect(onExit).not.toHaveBeenCalled();
+	await press(BACK);
+	expect(onExit).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+	['auto-login is off', {autoLoginBehavior: 'disabled'}],
+	['every start asks for the sign-in', {alwaysAuthenticate: true}]
+])('a channel from the fast pages does not ask for the sign-in again when %s', async (name, settings) => {
+	setSettings({hubEnabled: false, ...settings});
+	signIn({isAuthenticated: false, user: null});
+	mockAuth.switchUser = jest.fn(() => {
+		signIn();
+		return Promise.resolve(true);
+	});
+	view = render(<AppContent launch={TUNE} onExit={onExit} />);
+	expect(screen.queryByTestId('login')).toBeNull();
+	await flush();
+	await flush();
+	expect(mockAuth.switchUser.mock.calls).toEqual([['s1', 'u1']]);
+	expect(screen.getByTestId('player').dataset.item).toBe('c1');
+	signIn({isAuthenticated: false, user: null});
+	await update(TUNE);
+	expect(mockAuth.switchUser).toHaveBeenCalledTimes(1);
+});
+
+test('a refused sign-in is not used again', async () => {
+	signIn({isAuthenticated: false, user: null, switchUser: jest.fn()});
+	await mount(TUNE);
+	expect(mockAuth.switchUser).not.toHaveBeenCalled();
+	expect(screen.getByTestId('login')).toBeTruthy();
+});
+
+describe('Smart Hub', () => {
+	test('a tile from the fast pages opens its title, and RETURN leaves', async () => {
+		await mount({type: 'tile', tile: TILE});
+		expect(screen.getByTestId('details').dataset.item).toBe('m5');
+		await press(BACK);
+		expect(onExit).toHaveBeenCalledTimes(1);
+	});
+
+	test('a tile of another server leaves at once', async () => {
+		await mount({type: 'tile', tile: {...TILE, serverId: 's2'}});
+		expect(screen.queryByTestId('details')).toBeNull();
+		expect(onExit).toHaveBeenCalledTimes(1);
+	});
+
+	test('a tile event does not take the place of the launched channel', async () => {
+		mockTizen.on = true;
+		mockSmartHub.tile = TILE;
+		await mount(TUNE);
+		await act(async () => { window.dispatchEvent(new window.Event('appcontrol')); });
+		await flush();
+		expect(screen.getByTestId('player')).toBeTruthy();
+		expect(screen.queryByTestId('details')).toBeNull();
+	});
+
+	test('the preview updates stop when the app closes, and many mounts share one interval', async () => {
+		jest.useFakeTimers();
+		mockTizen.on = true;
+		await mount(TUNE);
+		view.unmount();
+		await mount(TUNE);
+		const before = mockSmartHub.update.mock.calls.length;
+		expect(before).toBeLessThanOrEqual(1);
+		await act(async () => { await jest.advanceTimersByTimeAsync(10 * 60000); });
+		expect(mockSmartHub.update).toHaveBeenCalledTimes(before + 1);
+		view.unmount();
+		await jest.advanceTimersByTimeAsync(60 * 60000);
+		expect(mockSmartHub.update).toHaveBeenCalledTimes(before + 1);
+		jest.useRealTimers();
+	});
 });
 
 test('the fast start page is a Tizen setting that is on at first', () => {

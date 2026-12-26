@@ -102,6 +102,11 @@ export const getHubWallOptions = () => [
 	{ value: 'dark', label: $L('Dark') }
 ];
 
+export const getFastCollectionsOptions = () => [
+	{ value: 'one', label: $L('One poster') },
+	{ value: 'each', label: $L('Each title') }
+];
+
 export const getHubGroupOptions = () => [
 	{ value: 'favorites', label: $L('Favorites') },
 	{ value: 'all', label: $L('All channels') }

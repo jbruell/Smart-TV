@@ -1,6 +1,6 @@
 import {
-	cellsOf, changeGuide, changeLibrary, createState, focusOf, key, lineups, movieRows, parseMovie, parseProgram, rowsOf, selectedCell, setPerson,
-	setUserData, tintOf, top, windowFrom
+	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, eventFocus, findEvents, focusOf, key, lineups, movieRows, parseMovie,
+	parseProgram, rowsOf, selectedCell, selectedChannel, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
 } from './logic';
 
 const MIN = 60000;
@@ -35,28 +35,60 @@ const stateWith = (extra) => createState({now: NOW, channels: CHANNELS, programs
 const press = (state, keys) => keys.split(' ').map((name) => key(state, name)).pop();
 const inMovies = (extra) => {
 	const state = stateWith(extra);
-	press(state, 'LEFT LEFT DOWN OK');
+	press(state, 'YELLOW');
 	return state;
 };
 const row = (state) => rowsOf(state)[focusOf(state).row];
 const goToRow = (state, title) => {
 	while (row(state).title !== title) press(state, 'DOWN');
 };
+const onLive = (extra) => {
+	const state = stateWith(extra);
+	press(state, 'GREEN');
+	return state;
+};
+const inAll = (extra) => {
+	const state = inMovies(extra);
+	press(state, 'CHDN');
+	return state;
+};
+const ids = (state) => rowsOf(state).slice(1).flatMap((line) => line.items.map((item) => item.id));
 
 describe('programmes', () => {
-	test('a sport title with Live is live, an announcement of it is not', () => {
-		const sport = {Genres: ['Sport']};
-		expect(program('Live PL: Crystal Palace - FC Arsenal, 17. Spieltag', 0, 60, sport)).toMatchObject({
-			live: true, sport: 'Football', title: 'Crystal Palace – FC Arsenal', league: 'Premier League', info: '17. Spieltag'
+	const sport = {Genres: ['Sport']};
+	const parse = (Name, extra) => program(Name, 0, 60, {...sport, ...extra});
+
+	test('a sport title gives the two sides, the competition and the matchday', () => {
+		expect(parse('Live PL: Crystal Palace - FC Arsenal, 17. Spieltag')).toMatchObject({
+			live: true, sport: 'Football', title: 'Crystal Palace – FC Arsenal', teams: ['Crystal Palace', 'FC Arsenal'], league: 'Premier League',
+			info: '17. Spieltag'
 		});
-		expect(program('Es folgt: Live Darts', 0, 60, sport).live).toBe(false);
-		expect(program('NFL LIVE', 0, 60)).toMatchObject({live: true, sport: 'American football'});
+		expect(parse('Live NFL: A @ B, Week 16')).toMatchObject({teams: ['A', 'B'], league: 'NFL'});
+		expect(program('NFL LIVE', 0, 60, {EpisodeTitle: 'WEEK 16: Sunday Night: A at B'})).toMatchObject({
+			live: true, sport: 'American football', teams: ['A', 'B'], league: 'NFL'
+		});
+	});
+
+	test('sessions, rounds and magazines are no matches', () => {
+		const darts = {title: 'Darts World Championship', league: 'Darts World Championship', teams: []};
+		expect(parse('Live World Darts Championship 26/27: Tag 14 - Session 1')).toMatchObject({...darts, info: 'Day 14, session 1'});
+		expect(parse('Darts Live - WM 3. Runde, WM 2027')).toMatchObject({...darts, info: '3. Runde'});
+		expect(parse('Live PL: Match of the Week: Die Analyse, NEW - MCI, 17. Spieltag').teams).toEqual([]);
+		expect(parse('Volleyball Live - Bundesliga VC Wiesbaden - USC Münster')).toMatchObject({sport: 'Volleyball', teams: []});
+	});
+
+	test('an announcement is never live, and only Eurosport shows sport without saying Live', () => {
+		for (const name of ['Es folgt: Live Darts - A - B', 'Es folgt Live Snooker']) {
+			expect(parse(name, {ChannelName: 'Eurosport 1'})).toMatchObject({live: false, onTv: false, teams: []});
+		}
+		expect(parse('Snooker: Scottish Open', {ChannelName: 'Eurosport 1'})).toMatchObject({onTv: true, live: false, title: 'Snooker Scottish Open'});
+		expect(parse('Snooker: Scottish Open', {ChannelName: 'Sport1'}).onTv).toBe(false);
 		expect(program('Tagesschau', 0, 15, {Genres: ['News']})).toMatchObject({live: false, sport: null, title: 'Tagesschau'});
 	});
 
-	test('the bouquets start with On now, and channels without a guide come last', () => {
+	test('the bouquets start with All channels, and channels without a guide come last', () => {
 		const names = lineups(CHANNELS, PROGRAMS, NOW).map(({name, channels}) => [name, channels.map((entry) => entry.Id).join(' ')]);
-		expect(names).toEqual([['On now', 'c2 c3'], ['Deutschland', 'c2'], ['Sport', 'c3 c4 c1']]);
+		expect(names).toEqual([['All channels', 'c2 c3'], ['Deutschland', 'c2'], ['Sport', 'c3 c4 c1']]);
 	});
 
 	test('a gap in the guide is a cell of its own', () => {
@@ -65,19 +97,110 @@ describe('programmes', () => {
 	});
 });
 
+const EVENT_CHANNELS = Array.from({length: 6}, (_, i) => channel(`e${i}`, i ? 'Sport' : undefined));
+const event = (Name, from, to, extra) => program(Name, from, to, {Genres: ['Sport'], ...extra});
+const EVENTS = {
+	e0: [event('Live Handball: A - B', -10, 100)],
+	e1: [event('Snooker: Open', -20, 100, {ChannelName: 'Eurosport 1'}), event('Live NBA: C - D', 90, 200)],
+	e2: [event('Live PL: Crystal Palace - FC Arsenal', -5, 100)],
+	e3: [event('Live PL: Crystal Palace - FC Arsenal', -30, 25), event('Live Tennis: E - F', 30, 60)],
+	e4: [event('Ski: Slalom', -5, 60, {ChannelName: 'Eurosport 2'})],
+	e5: [event('Live NFL: G @ H', -5, 100), event('Live NHL: I @ J', 30 * 60, 31 * 60)]
+};
+const withEvents = (extra) => createState({now: NOW, channels: EVENT_CHANNELS, programs: EVENTS, ...extra});
+const titles = (events) => events.map((entry) => entry.title);
+const tileOf = (state) => boardOf(state).tiles[eventFocus(state)].event.title;
+
+describe('now', () => {
+	test('followed events come first, then followed replays or live, then the other live sport', () => {
+		const {on, later} = findEvents(EVENT_CHANNELS, EVENTS, FOLLOW, NOW);
+		expect(titles(on)).toEqual(['Crystal Palace – FC Arsenal', 'G – H', 'Snooker Open', 'A – B']);
+		expect(on[0]).toMatchObject({count: 2, channel: EVENT_CHANNELS[2]});
+		expect(titles(later)).toEqual(['E – F', 'C – D']);
+	});
+
+	test('the board has one large event, the other live ones and the later ones apart', () => {
+		const {title, tiles} = boardOf(withEvents());
+		expect(title).toBe('On now');
+		expect(tiles.map((tile) => [tile.big, tile.late])).toEqual([
+			[true, false], [false, false], [false, false], [false, false], [false, true], [false, true]
+		]);
+	});
+
+	test('with nothing live the next event is the large one, also from a later day', () => {
+		const later = boardOf(withEvents({programs: {e1: [EVENTS.e1[1]], e3: [EVENTS.e3[1]]}}));
+		expect(later.title).toBe('Nothing live. Next:');
+		expect(later.tiles.map((tile) => [tile.event.title, tile.big])).toEqual([['E – F', true], ['C – D', false]]);
+		expect(titles(boardOf(withEvents({programs: {e5: [EVENTS.e5[1]]}})).tiles.map((tile) => tile.event))).toEqual(['I – J']);
+		expect(boardOf(withEvents({programs: {}}))).toMatchObject({title: '', tiles: []});
+	});
+
+	test('the arrows go to the nearest tile and stay in their part up and down', () => {
+		const state = withEvents();
+		press(state, 'DOWN');
+		expect(tileOf(state)).toBe('G – H');
+		press(state, 'DOWN');
+		expect(tileOf(state)).toBe('A – B');
+		press(state, 'RIGHT');
+		expect(tileOf(state)).toBe('Snooker Open');
+		press(state, 'RIGHT');
+		expect(tileOf(state)).toBe('C – D');
+		press(state, 'UP');
+		expect(tileOf(state)).toBe('E – F');
+		press(state, 'DOWN DOWN DOWN');
+		expect(tileOf(state)).toBe('C – D');
+		press(state, 'LEFT');
+		expect(tileOf(state)).toBe('Crystal Palace – FC Arsenal');
+	});
+
+	test('CH walks the sports of the board, and a sport that ends gives All sports', () => {
+		const state = withEvents();
+		expect(viewsOf(state).names).toEqual(['All sports', 'Football', 'American football', 'Snooker', 'Handball', 'Tennis', 'Basketball']);
+		press(state, 'CHUP');
+		expect(viewsOf(state).index).toBe(6);
+		expect(titles(boardOf(state).tiles.map((tile) => tile.event))).toEqual(['C – D']);
+		state.now += 201 * MIN;
+		expect(viewsOf(state).index).toBe(0);
+	});
+
+	test('the focus stays with its event while the board holds it', () => {
+		const state = withEvents();
+		press(state, 'DOWN');
+		state.now += 40 * MIN;
+		expect(tileOf(state)).toBe('G – H');
+		state.now += 61 * MIN;
+		expect(tileOf(state)).toBe(boardOf(state).tiles[0].event.title);
+	});
+
+	test('OK watches a live event and shows a later one in the guide', () => {
+		const state = withEvents();
+		expect(press(state, 'OK')).toEqual({type: 'channel', channel: EVENT_CHANNELS[2], lineup: state.lineups[0].channels});
+		press(state, 'RIGHT');
+		expect(press(state, 'OK')).toBeNull();
+		expect(state.page).toBe('live');
+		expect(selectedChannel(state).Id).toBe('e3');
+		expect(selectedCell(state).program.title).toBe('E – F');
+	});
+
+	test('a later event on a channel of no bouquet only says when and where', () => {
+		const state = withEvents({programs: {e0: [event('Live Tennis: E - F', 30, 60)]}});
+		press(state, 'OK');
+		expect(state).toMatchObject({page: 'now', message: '21:04 on Channel e0'});
+	});
+});
+
 describe('Live TV keys', () => {
-	test('RIGHT and LEFT walk the programmes, and LEFT on the current one goes to the bouquets', () => {
-		const state = stateWith();
+	test('RIGHT and LEFT walk the programmes, and LEFT on the current one does nothing', () => {
+		const state = onLive();
 		press(state, 'RIGHT');
 		expect(selectedCell(state).program.title).toBe('Film');
-		press(state, 'LEFT');
+		press(state, 'LEFT LEFT');
 		expect(selectedCell(state).program.title).toBe('News');
-		press(state, 'LEFT');
-		expect(state.live.zone).toBe('groups');
+		expect(state.live.zone).toBe('grid');
 	});
 
 	test('a time jump moves the window, and DOWN returns to the channels', () => {
-		const state = stateWith();
+		const state = onLive();
 		press(state, 'UP RIGHT');
 		expect(new Date(windowFrom(state)).getHours()).toBe(21);
 		expect(selectedCell(state).program.title).toBe('Film');
@@ -86,42 +209,81 @@ describe('Live TV keys', () => {
 	});
 
 	test('the window shows the selected programme when RIGHT leaves it', () => {
-		const state = stateWith();
+		const state = onLive();
 		press(state, 'DOWN RIGHT RIGHT');
 		expect(selectedCell(state).program.title).toBe('Tomorrow');
 		expect(windowFrom(state)).toBeLessThanOrEqual(NOW + 24 * 60 * MIN);
-		expect(windowFrom(state) + 180 * MIN).toBeGreaterThan(NOW + 24 * 60 * MIN);
+		expect(windowFrom(state) + 210 * MIN).toBeGreaterThan(NOW + 24 * 60 * MIN);
 	});
 
-	test('OK plays the current programme with the bouquet as the lineup', () => {
-		const state = stateWith();
-		expect(press(state, 'DOWN OK')).toEqual({type: 'channel', channel: CHANNELS[2], lineup: [CHANNELS[1], CHANNELS[2]]});
+	test('OK watches the channel now, also from a later programme', () => {
+		const state = onLive();
+		const watch = {type: 'channel', channel: CHANNELS[2], lineup: [CHANNELS[1], CHANNELS[2]]};
+		expect(press(state, 'DOWN OK')).toEqual(watch);
+		expect(press(state, 'RIGHT OK')).toEqual(watch);
 	});
 
-	test('OK on a later programme only tells when it starts', () => {
-		const state = stateWith();
-		expect(press(state, 'RIGHT OK')).toBeNull();
-		expect(state.message).toBe('Starts today at 21:00');
+	test('OK without a programme now names the channel', () => {
+		const state = onLive();
+		press(state, 'CHUP DOWN');
+		expect(press(state, 'OK')).toBeNull();
+		expect(state.message).toBe('No programme on Channel c4');
+	});
+
+	test('CH changes the bouquet and starts at its first channel and now', () => {
+		const state = onLive();
+		press(state, 'RIGHT CHUP');
+		expect(state.live).toMatchObject({group: 2, channel: 0, at: 0});
+		press(state, 'CHDN');
+		expect(state.live.group).toBe(0);
 	});
 });
 
-describe('menu', () => {
-	test('it previews the pages of its own and only asks for the others', () => {
-		const state = stateWith();
-		press(state, 'LEFT LEFT');
-		expect(state.menu).toBe(true);
-		press(state, 'DOWN');
+describe('page keys', () => {
+	test('the colour keys open the pages from everywhere, also from an open filter', () => {
+		const state = inAll();
+		press(state, 'UP OK');
+		expect(state.choice.key).toBe('genre');
+		press(state, 'RED');
+		expect(state).toMatchObject({page: 'now', choice: null});
+		press(state, 'GREEN');
+		expect(state.page).toBe('live');
+		press(state, 'YELLOW');
 		expect(state.page).toBe('movies');
-		expect(press(state, 'DOWN')).toBeNull();
-		expect(press(state, 'OK')).toEqual({type: 'menu', name: 'TV Shows'});
-		press(state, 'RETURN');
-		expect(state.menu).toBe(false);
 	});
 
-	test('Movies stays closed until the movies are loaded', () => {
-		const state = stateWith({movies: []});
-		press(state, 'LEFT LEFT DOWN OK');
-		expect(state).toMatchObject({menu: true, message: 'The movies are not loaded yet'});
+	test('BLUE and 0 name the page of the full app, and the second press the other one', () => {
+		const state = stateWith();
+		expect(key(state, 'BLUE')).toEqual({type: 'menu', name: 'TV Shows'});
+		expect(key(state, 'BLUE')).toEqual({type: 'menu', name: 'Anime'});
+		expect(key(state, '0')).toEqual({type: 'menu', name: 'Search'});
+		expect(key(state, '0')).toEqual({type: 'menu', name: 'Settings'});
+	});
+
+	test('RETURN takes a waiting page back and does nothing else', () => {
+		const state = stateWith();
+		press(state, 'BLUE RETURN');
+		expect(state).toMatchObject({asked: '', message: '', page: 'now'});
+		expect(key(state, 'BLUE')).toEqual({type: 'menu', name: 'TV Shows'});
+	});
+
+	test('LEFT at the edge changes no page', () => {
+		for (const open of ['RED', 'GREEN', 'YELLOW']) {
+			const state = stateWith();
+			press(state, open);
+			const {page} = state;
+			press(state, 'LEFT LEFT LEFT');
+			expect(state.page).toBe(page);
+		}
+	});
+
+	test('CH walks the views of Movies and wraps around', () => {
+		const state = inMovies();
+		const seen = ['CHDN', 'CHDN', 'CHDN', 'CHDN', 'CHUP'].map((name) => {
+			press(state, name);
+			return state.page;
+		});
+		expect(seen).toEqual(['all', 'genres', 'collections', 'movies', 'collections']);
 	});
 });
 
@@ -132,7 +294,6 @@ describe('movies', () => {
 			['Continue', 'm4'],
 			['New, not watched', 'm2 m3 m4'],
 			['Next in a collection you started', 'm2'],
-			['All movies and genres', 'All movies Action'],
 			['Best rated, not watched', 'm3 m2 m4'],
 			['Short evening: under 100 minutes', 'm3'],
 			['Collections', 'b1 b2 b3']
@@ -149,26 +310,98 @@ describe('movies', () => {
 		expect(tintOf({})).toBe('26,26,30');
 	});
 
-	test('A to Z ignores the article, and a digit jumps to its letters', () => {
-		const state = inMovies();
-		goToRow(state, 'All movies and genres');
-		press(state, 'OK');
-		expect(state.page).toBe('all');
-		expect(rowsOf(state)[0].items.map((item) => item.title)).toEqual(['A to Z', 'Newest', 'Best rated', 'Not watched']);
-		expect(rowsOf(state)[1].items.map((item) => item.id)).toEqual(['m5', 'm1', 'm2', 'm3', 'm4']);
+	test('All movies starts on the first poster, A to Z without the article', () => {
+		const state = inAll({onePoster: false});
+		expect(focusOf(state)).toMatchObject({row: 1, column: 0, item: {id: 'm5'}});
+		expect(ids(state)).toEqual(['m5', 'm1', 'm2', 'm3', 'm4']);
+	});
+
+	test('the filter cards open a choice, RETURN keeps the old value', () => {
+		const state = inAll({onePoster: false});
+		press(state, 'UP OK');
+		expect(state.choice.options).toEqual([{value: 'All', count: 5}, {value: 'Action', count: 3}]);
+		press(state, 'DOWN RETURN');
+		expect(state.filter.genre).toBe('All');
+		press(state, 'OK DOWN OK');
+		expect(state).toMatchObject({choice: null, filter: {genre: 'Action'}});
+		expect(focusOf(state).item.id).toBe('genre');
+		press(state, 'RIGHT RIGHT OK DOWN DOWN OK');
+		expect(ids(state)).toEqual(['m1']);
+	});
+
+	test('filters combine, stay over a change of view, and an empty result leaves the filter bar', () => {
+		const state = inAll({onePoster: false});
+		press(state, 'UP RIGHT RIGHT OK DOWN OK LEFT LEFT OK DOWN OK');
+		expect(ids(state)).toEqual(['m2', 'm3']);
+		press(state, 'CHDN CHUP');
+		expect(ids(state)).toEqual(['m2', 'm3']);
+		state.filter = {genre: 'Action', sort: 'A to Z', show: 'Watched'};
+		changeLibrary(state, {movies: MOVIES.map((entry) => ({...entry, played: false}))});
+		expect(ids(state)).toEqual([]);
+		expect(focusOf(state).item.id).toBe('genre');
+	});
+
+	test('1 takes the next order, and a digit jumps to its letters', () => {
+		const state = inAll({onePoster: false});
+		press(state, '1');
+		expect(state.filter.sort).toBe('Newest');
+		expect(focusOf(state).item.id).toBe('m2');
+		press(state, '1 1');
+		expect(state.filter.sort).toBe('A to Z');
 		press(state, '6');
 		expect(focusOf(state).item.id).toBe('m1');
 		press(state, '4');
 		expect(focusOf(state).item.id).toBe('m1');
+		press(state, 'UP 1');
+		expect(focusOf(state).row).toBe(0);
+		press(state, 'YELLOW 6');
+		expect(focusOf(state)).toMatchObject({row: 0, column: 0});
 	});
 
-	test('the chips sort the list', () => {
+	test('a collection stands for two or more of its titles, each title only once', () => {
+		const boxes = [{id: 'b1', title: 'Zed', items: ['m1', 'm2']}, {id: 'b2', title: 'Other', items: ['m2', 'm3']}];
+		const state = inAll({boxes});
+		expect(ids(state)).toEqual(['m5', 'm3', 'm4', 'b1']);
+		expect(rowsOf(state)[1].items[3].count).toBe(2);
+		expect(top(state).count).toBe(5);
+		press(state, 'RIGHT RIGHT RIGHT OK');
+		expect(state.page).toBe('collection');
+		press(state, 'RETURN');
+		state.filter = {...state.filter, show: 'Watched'};
+		expect(ids(state)).toEqual(['m5', 'm1']);
+		expect(ids(inAll({boxes, onePoster: false}))).toEqual(['m5', 'm1', 'm2', 'm3', 'm4']);
+	});
+
+	test('Genres opens a genre, and RETURN comes back to it with all genres again', () => {
+		const movies = [...MOVIES, movie('m6', 'Drum', {Genres: ['drama']})];
+		const state = inMovies({movies});
+		press(state, 'CHDN CHDN');
+		expect(rowsOf(state)[0].items.map((item) => [item.id, item.count])).toEqual([['Action', 3], ['Drama', 1]]);
+		press(state, 'RIGHT OK');
+		expect(state).toMatchObject({page: 'all', filter: {genre: 'Drama'}});
+		expect(focusOf(state).item.id).toBe('m6');
+		press(state, 'RETURN');
+		expect(state).toMatchObject({page: 'genres', filter: {genre: 'All'}});
+		expect(focusOf(state).item.id).toBe('Drama');
+	});
+
+	test('Collections holds every collection with a library title and opens it', () => {
+		const state = inMovies({boxes: [...BOXES, {id: 'b4', title: 'Gone', items: ['nope']}]});
+		press(state, 'CHUP');
+		expect(rowsOf(state)[0].items.map((item) => [item.id, item.count])).toEqual([['b1', 2], ['b2', 2], ['b3', 2]]);
+		press(state, 'OK');
+		expect(state.page).toBe('collection');
+	});
+
+	test('RETURN goes from a view to the overview as it was left', () => {
 		const state = inMovies();
-		goToRow(state, 'All movies and genres');
-		press(state, 'OK RIGHT RIGHT');
-		expect(rowsOf(state)[1].items[0].id).toBe('m3');
-		press(state, 'RIGHT');
-		expect(rowsOf(state)[1].items.map((item) => item.id)).toEqual(['m2', 'm3', 'm4']);
+		press(state, 'RIGHT CHDN RETURN');
+		expect(state.page).toBe('movies');
+		expect(focusOf(state).column).toBe(0);
+		press(state, 'CHUP');
+		expect(state.page).toBe('collections');
+		press(state, 'RETURN');
+		expect(state.page).toBe('movies');
 	});
 
 	test('RETURN goes up one level and restores the place', () => {
@@ -258,8 +491,8 @@ describe('title page', () => {
 
 describe('a new guide', () => {
 	test('with fewer bouquets and channels the selection stays inside it', () => {
-		const state = stateWith();
-		press(state, 'LEFT DOWN DOWN OK DOWN DOWN');
+		const state = onLive();
+		press(state, 'CHUP DOWN DOWN');
 		expect(state.live).toMatchObject({group: 2, channel: 2});
 		changeGuide(state, {channels: CHANNELS.slice(1, 3), programs: PROGRAMS});
 		expect(state.live).toMatchObject({group: 2, channel: 0});
@@ -267,12 +500,11 @@ describe('a new guide', () => {
 		expect(state.live).toMatchObject({group: 1, channel: 0});
 		changeGuide(state, {channels: [], programs: {}});
 		expect(state.live).toMatchObject({group: 0, channel: 0});
-		press(state, 'LEFT');
-		expect(state.menu).toBe(true);
+		expect(press(state, 'OK')).toBeNull();
 	});
 
 	test('the focus moves to the last channel that is still on', () => {
-		const state = stateWith();
+		const state = onLive();
 		press(state, 'DOWN');
 		state.now += 121 * MIN;
 		changeGuide(state);
@@ -281,8 +513,9 @@ describe('a new guide', () => {
 });
 
 describe('leaving', () => {
-	test('a second RETURN within three seconds closes the app', () => {
+	test.each(['RED', 'GREEN', 'YELLOW'])('a second RETURN within three seconds closes the app after %s', (name) => {
 		const state = stateWith();
+		press(state, name);
 		expect(press(state, 'RETURN')).toBeNull();
 		expect(state.message).toBe('Press RETURN again to close Moonfin');
 		state.now += 4000;
@@ -298,11 +531,10 @@ describe('leaving', () => {
 	});
 
 	test.each(['EXIT', 'GUIDE'])('%s goes to Live TV from every page', (name) => {
-		const state = inMovies();
-		press(state, `OK ${name}`);
-		expect(state).toMatchObject({page: 'live', menu: false});
-		expect(top(state).type).toBe('live');
-		press(state, `LEFT LEFT ${name}`);
-		expect(state.menu).toBe(false);
+		for (const way of ['RED', 'YELLOW', 'YELLOW OK', 'YELLOW CHDN UP OK']) {
+			const state = stateWith();
+			press(state, `${way} ${name}`);
+			expect(state).toMatchObject({page: 'live', choice: null});
+		}
 	});
 });

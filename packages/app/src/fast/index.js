@@ -3,7 +3,7 @@ import * as remoteControl from '../services/remoteControl';
 import * as userDataSync from '../services/userDataSync';
 import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
-import {changeGuide, changeLibrary, createState, key, movieById, setPerson, setUserData, top} from './logic';
+import {FOLLOW, changeGuide, changeLibrary, createState, key, movieById, setPerson, setUserData, top} from './logic';
 import {loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, restoreSession} from './session';
 import {afterFrame, createSpeed} from './speed';
 import {createView, showConnecting} from './view';
@@ -15,20 +15,27 @@ const GUIDE_KEPT = HOUR / 2;
 const TICK_MS = 30000;
 const QUIET_MS = 5000;
 const REST_MS = 1000;
+// How long BLUE and 0 wait for the second press.
+const ASK_MS = 700;
 
 const KEY_NAMES = {
 	13: 'OK', 37: 'LEFT', 38: 'UP', 39: 'RIGHT', 40: 'DOWN', 10009: 'RETURN', 27: 'RETURN', 8: 'RETURN',
-	10182: 'EXIT', 458: 'GUIDE', 406: 'BLUE'
+	10182: 'EXIT', 458: 'GUIDE', 457: 'INFO', 403: 'RED', 404: 'GREEN', 405: 'YELLOW', 406: 'BLUE', 427: 'CHUP', 428: 'CHDN'
 };
 const nameOf = (code) => (code >= 48 && code <= 57 ? String(code - 48) : KEY_NAMES[code]);
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
 
-const MENU_LAUNCHES = {Now: {type: 'now'}, Search: {type: 'search'}, Settings: {type: 'settings'}};
+const MENU_LAUNCHES = {Search: {type: 'search'}, Settings: {type: 'settings'}};
 
 const closeOnBackOf = (settings) => {
 	if (settings.hubEnabled === true) return false;
 	return settings.exitConfirmation === false ? true : undefined;
 };
+
+const choicesOf = (settings) => ({
+	follow: Array.isArray(settings.fastFollow) ? settings.fastFollow : FOLLOW,
+	onePoster: settings.fastCollections !== 'each'
+});
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -69,6 +76,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	let closeApp = null;
 	// The last launch after which the server could not be asked about the account.
 	let unchecked = null;
+	// The page of the full app that opens unless another key comes.
+	let waiting = null;
 
 	const onTile = (e) => {
 		tile = e.detail;
@@ -93,13 +102,18 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	stopWaiting();
 	const view = createView(root);
 	const speed = createSpeed(root);
-	const state = createState({now: Date.now(), ...guide, closeOnBack: closeOnBackOf(settings)});
+	const state = createState({now: Date.now(), ...guide, closeOnBack: closeOnBackOf(settings), ...choicesOf(settings)});
 
 	const draw = () => {
 		if (!away) view.draw(state);
 	};
 	const atRest = async (ms = REST_MS) => {
 		while (Date.now() - lastKeyAt < ms) await wait(ms);
+	};
+
+	const stopWaitingLaunch = () => {
+		clearTimeout(waiting);
+		waiting = null;
 	};
 
 	// ---- data ----
@@ -210,6 +224,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	const openAppForGood = () => {
 		away = true;
+		stopWaitingLaunch();
 		unlisten();
 		window.removeEventListener('keydown', onKeyDown, true); // eslint-disable-line no-use-before-define
 		window.removeEventListener('keyup', onKeyUp, true); // eslint-disable-line no-use-before-define
@@ -236,7 +251,11 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			return;
 		}
 		if (offline) return;
-		if (session?.settings) state.closeOnBack = closeOnBackOf(session.settings);
+		if (session?.settings) {
+			state.closeOnBack = closeOnBackOf(session.settings);
+			changeLibrary(state, choicesOf(session.settings));
+			draw();
+		}
 		if (launch.type === 'play') await readTitle(launch.item.Id);
 		else if (launch.type !== 'channel') await loadLibrary();
 	};
@@ -244,6 +263,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	const handOff = async (launch) => {
 		if (away) return;
 		away = true;
+		stopWaitingLaunch();
+		state.asked = '';
 		carried = held !== null;
 		view.message('Opening', true);
 		await new Promise(afterFrame);
@@ -291,8 +312,12 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 					type: 'play', item: command.movie.raw, resume: command.resume,
 					options: command.resume ? undefined : {startPositionTicks: 0}
 				});
-			case 'menu':
-				return handOff(MENU_LAUNCHES[command.name] || {type: 'library', name: command.name});
+			case 'menu': {
+				const launch = () => handOff(MENU_LAUNCHES[command.name] || {type: 'library', name: command.name});
+				if (!state.asked) return launch();
+				waiting = setTimeout(launch, ASK_MS);
+				return null;
+			}
 			case 'title':
 				return openTitle(command.id);
 			case 'person':
@@ -309,6 +334,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	// ---- keys ----
 
 	const press = (name, fromRemote) => {
+		stopWaitingLaunch();
 		const page = top(state);
 		const movie = page.type === 'title' ? movieById(state, page.id) : null;
 		state.now = Date.now();
@@ -336,10 +362,15 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		e.stopImmediatePropagation();
 		held = code;
 		const name = nameOf(code);
-		if (!name || (repeated && !ARROWS.includes(name))) return;
+		if (repeated && !ARROWS.includes(name)) return;
+		if (!name || name === 'INFO') {
+			stopWaitingLaunch();
+			state.asked = '';
+		}
+		if (!name) return;
 		lastKeyAt = Date.now();
 		speed.key();
-		if (name === 'BLUE') speed.toggle();
+		if (name === 'INFO') speed.toggle();
 		else press(name, e.fromRemote);
 	};
 	const onKeyUp = (e) => {
@@ -351,6 +382,10 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	const onVisibility = () => {
 		held = null;
+		if (document.hidden) {
+			stopWaitingLaunch();
+			state.asked = '';
+		}
 		if (document.hidden || away) return;
 		state.now = Date.now();
 		draw();

@@ -42,7 +42,7 @@ const {summary} = require('./speed');
 const {parseMovie, parseProgram} = require('./logic');
 const {paceArrowKeys} = require('../utils/keys');
 
-const CODES = {OK: 13, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, RETURN: 10009, EXIT: 10182, GUIDE: 458, BLUE: 406};
+const CODES = {OK: 13, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, RETURN: 10009, EXIT: 10182, GUIDE: 458, INFO: 457, RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, CHUP: 427, CHDN: 428};
 const MIN = 60000;
 const TICKS = 10000 * MIN;
 const NOW = new Date(2026, 11, 23, 20, 34).getTime();
@@ -57,6 +57,15 @@ const rawMovie = (i, extra) => ({
 	DateCreated: `2026-01-01T00:00:00.${String(999 - i)}Z`, Genres: ['Drama'], ImageTags: {Primary: 'p', Logo: 'l'}, BackdropImageTags: ['b'], UserData: {}, ...extra
 });
 const rawMovies = Array.from({length: 226}, (_, i) => rawMovie(i));
+// Sixty sport events on sixty channels: c0 to c11 are live, the others start later today.
+const sportOf = (i, extra) => {
+	const from = i < 12 ? -10 - i : 30 + i;
+	return parseProgram({
+		Id: `e${i}`, ChannelId: `c${i}`, Name: `Live Handball: Home ${i} - Away ${i}`, Genres: ['Sport'],
+		StartDate: new Date(NOW + from * MIN).toISOString(), EndDate: new Date(NOW + (from + 90) * MIN).toISOString(), ...extra
+	});
+};
+const sportsGuide = {channels, programs: channels.slice(0, 60).reduce((all, {Id}, i) => ({...all, [Id]: [sportOf(i)]}), {})};
 
 let root, openApp, unmount, stopPacing;
 
@@ -95,7 +104,14 @@ const begin = async (session = {}) => {
 	start({root, openApp});
 	await settle(50);
 };
-const toMovies = () => press('LEFT LEFT DOWN OK');
+const toMovies = () => press('YELLOW');
+const events = () => $$('[data-event]').map((tile) => tile.dataset.event);
+const hint = () => $('[data-hint]').textContent;
+const pageName = () => $('[data-fast-page]').dataset.fastPage;
+const beginSport = async (session) => {
+	mockSession.loadGuide.mockResolvedValue(sportsGuide);
+	await begin(session);
+};
 const toTitle = async () => {
 	await toMovies();
 	await press('OK');
@@ -147,7 +163,7 @@ describe('who gets the fast pages', () => {
 		expect(launches()).toEqual([{type: 'login'}]);
 		mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {}});
 		await leaveApp();
-		expect($('[data-fast-page="live"]')).not.toBeNull();
+		expect($('[data-fast-page="now"]')).not.toBeNull();
 		expect(openApp).toHaveBeenCalledTimes(1);
 	});
 
@@ -189,23 +205,21 @@ describe('a slow or empty server', () => {
 		expect(mockExitApp).not.toHaveBeenCalled();
 	});
 
-	test('a guide without channels says so, keeps the menu in reach and is asked for again', async () => {
+	test('a guide without channels says so, keeps the page keys and is asked for again', async () => {
 		mockSession.loadGuide.mockResolvedValue({channels: [], programs: {}});
 		await begin();
+		expect(focused().textContent).toContain('No live sport in the guide');
+		await press('GREEN');
 		expect($('[data-fast-page]').textContent).toContain('The server sent no channels');
-		expect(focused().textContent).toBe('On now');
-		await press('LEFT');
-		expect(focused().dataset.menuItem).toBe('Live TV');
-		await press('RIGHT');
 		mockSession.loadGuide.mockResolvedValue({channels, programs});
 		await settle(31000);
-		await press('RIGHT');
-		expect(focused().textContent).toBe('News c0');
+		await press('RIGHT LEFT');
+		expect(focused().textContent).toContain('News c0');
 	});
 
 	test('the focus stays when the half hour turns on a channel without a guide', async () => {
 		await begin();
-		await press('LEFT DOWN OK UP RIGHT DOWN');
+		await press('GREEN CHDN UP RIGHT DOWN');
 		for (let i = 0; i < 39; i++) await press('DOWN');
 		await settle(27 * MIN);
 		expect(focused().closest('[data-channel-row]').dataset.channelRow).toBe('c39');
@@ -222,14 +236,14 @@ describe('Smart Hub tiles', () => {
 		await settle(50);
 		expect(launches()).toEqual([{type: 'tile', tile}]);
 		await leaveApp();
-		expect($('[data-fast-page="live"]')).not.toBeNull();
+		expect($('[data-fast-page="now"]')).not.toBeNull();
 		await settle(50);
 		expect(openApp).toHaveBeenCalledTimes(1);
 	});
 
 	test('a tile chosen during playback closes the player and opens its title', async () => {
 		await begin();
-		await press('OK');
+		await press('GREEN OK');
 		await settle(50);
 		mockSmartHub.tile = tile;
 		window.dispatchEvent(new window.Event('appcontrol'));
@@ -248,42 +262,165 @@ describe('Smart Hub tiles', () => {
 	});
 });
 
-describe('Live TV', () => {
-	test('it is the first page, with a hint, and the menu opens left of the bouquets', async () => {
-		await begin();
-		expect($('[data-fast-page="live"]')).not.toBeNull();
-		expect(focused().textContent).toBe('News c0');
-		expect($('[data-hint]').textContent).toMatch(/OK\s*Watch/);
-		await press('LEFT LEFT');
-		expect($$('[data-menu-item]').map((entry) => entry.dataset.menuItem)).toEqual(['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings']);
-		expect(focused().dataset.menuItem).toBe('Live TV');
+describe('the pages and their keys', () => {
+	test('the start page is Now, with one focus and a hint', async () => {
+		await beginSport();
+		expect(pageName()).toBe('now');
+		expect(focused().dataset.event).toBe('e0');
+		expect(hint()).toMatch(/OK\s*Watch.*CH.*Sport/);
+		expect(hint()).not.toMatch(/LEFT|menu|remind/i);
 	});
 
-	test('the head tells about the selected programme and about a gap', async () => {
+	test('the left side lists the pages and never has the focus', async () => {
 		await begin();
+		expect($$('[data-page]').map((entry) => entry.dataset.page)).toEqual(['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings']);
+		for (const [name, label] of [['RED', 'Now'], ['GREEN', 'Live TV'], ['YELLOW', 'Movies']]) {
+			await press(`${name} LEFT LEFT`);
+			expect($$('[data-page][data-active="true"]').map((entry) => entry.dataset.page)).toEqual([label]);
+			expect(focused().closest('[data-page], [data-view]')).toBeNull();
+		}
+		expect($('[data-menu-item]')).toBeNull();
+		expect(openApp).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		['BLUE', {type: 'library', name: 'TV Shows'}, {type: 'library', name: 'Anime'}],
+		['0', {type: 'search'}, {type: 'settings'}]
+	])('%s opens its page after a moment, and a second press the other one at once', async (name, first, second) => {
+		await begin();
+		await press(name);
+		expect($('[data-message]').textContent).toMatch(/^Opening .*again for/);
+		await settle(600);
+		expect(openApp).not.toHaveBeenCalled();
+		await settle(100);
+		expect(launches()).toEqual([first]);
+		await leaveApp();
+		await press(`${name} ${name}`);
+		await settle(1000);
+		expect(launches()).toEqual([first, second]);
+	});
+
+	test('another key drops the waiting page and does its own work', async () => {
+		await begin();
+		await press('BLUE RETURN');
+		await settle(1000);
+		expect(mockExitApp).not.toHaveBeenCalled();
+		expect($('[data-message]').textContent).toBe('');
+		await press('BLUE GREEN');
+		await settle(1000);
+		expect(openApp).not.toHaveBeenCalled();
+		expect(pageName()).toBe('live');
+		await press('BLUE INFO');
+		await settle(1000);
+		expect(openApp).not.toHaveBeenCalled();
+		await press('BLUE');
+		await settle(700);
+		await leaveApp();
+		expect(pageName()).toBe('live');
+		await press('BLUE');
+		await settle(700);
+		expect(launches().map((launch) => launch.name)).toEqual(['TV Shows', 'TV Shows']);
+	});
+
+	test('CH walks the second level and shows eight entries at most', async () => {
+		mockSession.loadGuide.mockResolvedValue({channels: channels.map((entry, i) => ({...entry, Tags: [`Tag ${i % 12}`]})), programs});
+		await begin();
+		await press('GREEN CHUP');
+		expect($$('[data-view]')).toHaveLength(8);
+		expect($('[data-view][data-active="true"]').dataset.view).toBe('Tag 9');
+		await press('CHDN CHDN');
+		expect($('[data-view][data-active="true"]').dataset.view).toBe('Tag 0');
+		expect(focused().closest('[data-channel-row]').dataset.channelRow).toBe('c0');
+	});
+});
+
+describe('Now', () => {
+	test('it shows the events with each side on its own line, the large one first', async () => {
+		await beginSport();
+		const text = $('[data-fast-page]').textContent;
+		expect(text).toMatch(/On now.*Later today/);
+		expect(text).not.toContain('Choose your sports');
+		expect($$('[data-big="true"]').map((tile) => tile.dataset.event)).toEqual(['e0']);
+		expect(Array.from($('[data-event="e0"]').querySelectorAll('.fast-team'), (team) => team.textContent)).toEqual(['Home 0', 'Away 0']);
+		expect($('[data-event="e12"]').dataset.late).toBe('true');
+	});
+
+	test('one event on two channels is one tile, and OK watches it', async () => {
+		mockSession.loadGuide.mockResolvedValue({channels, programs: {c3: [sportOf(0, {ChannelId: 'c3'})], c4: [sportOf(0, {Id: 'again', ChannelId: 'c4'})]}});
+		await begin();
+		expect(events()).toEqual(['e0']);
+		expect(focused().textContent).toContain('Channel 3 and 1 more');
+		await press('OK');
+		await settle(50);
+		expect(launches()).toEqual([{type: 'channel', channel: channels[3], lineup: [channels[3], channels[4]]}]);
+		await leaveApp();
+		expect(focused().dataset.event).toBe('e0');
+	});
+
+	test('OK on a later event shows it in the guide', async () => {
+		await beginSport();
+		await press('RIGHT');
+		expect(hint()).toMatch(/OK\s*Show in the guide/);
+		await press('OK');
+		expect(openApp).not.toHaveBeenCalled();
+		expect(pageName()).toBe('live');
+		expect(focused().textContent).toContain('Home 12 – Away 12');
+	});
+
+	test('the followed list of the settings decides what comes first', async () => {
+		await beginSport({settings: {fastFollow: [{v: 'Home 7', sp: 'Handball', k: 'team', p: 1}]}});
+		expect(focused().dataset.event).toBe('e7');
+	});
+
+	test('a title with HTML characters stays text', async () => {
+		mockSession.loadGuide.mockResolvedValue({channels, programs: {c0: [sportOf(0, {Name: 'Live Handball: <img src=x id=evil> - B'})]}});
+		await begin();
+		expect($('[data-fast-page]').textContent).toContain('<img src=x id=evil>');
+		expect(document.getElementById('evil')).toBeNull();
+	});
+});
+
+describe('Live TV', () => {
+	test('the grid shows the start below each title, and the head tells about a gap', async () => {
+		await begin();
+		await press('GREEN');
+		expect(focused().textContent).toBe('News c020:00');
 		expect($('[data-fast-page]').textContent).toMatch(/News c0On now.*20:00 to 21:34.*Channel 0.*60 min left/);
 		await press('RIGHT RIGHT');
 		expect($('[data-fast-page]').textContent).toContain('No programme');
 	});
 
+	test('the legend names only what works where the focus is', async () => {
+		await begin();
+		await press('GREEN');
+		expect(hint()).toMatch(/OK\s*Watch(?! this).*CH.*Bouquet.*Change the time/);
+		await press('RIGHT');
+		expect(hint()).toContain('Watch this channel now');
+		await press('LEFT DOWN');
+		expect(hint()).not.toContain('Change the time');
+		await press('RIGHT RIGHT RIGHT');
+		expect(hint()).toContain('Watch this channel now');
+		await press('UP UP');
+		expect(hint()).toMatch(/Change the time.*Channels.*Bouquet/);
+	});
+
 	test('a bouquet shows a channel without a guide last and dimmed', async () => {
 		await begin();
-		await press('LEFT DOWN');
-		await press('RIGHT');
+		await press('GREEN CHDN');
 		for (let i = 0; i < 39; i++) await press('DOWN');
 		const rows = $$('[data-channel-row]').sort((a, b) => parseInt(a.style.top, 10) - parseInt(b.style.top, 10));
 		expect(rows[rows.length - 1].dataset.channelRow).toBe('c39');
 		expect(rows[rows.length - 1].className).toMatch(/fast-off/);
 		expect(rows[0].className).not.toMatch(/fast-off/);
+		expect(hint()).not.toMatch(/OK/);
+		await press('OK');
+		expect($('[data-message]').textContent).toBe('No programme on Channel 39');
+		expect(openApp).not.toHaveBeenCalled();
 	});
 
-	test('OK opens the channel once with the bouquet, and a later programme only gives its start', async () => {
+	test('a held OK opens the channel once with the bouquet', async () => {
 		await begin();
-		await press('RIGHT OK');
-		expect(openApp).not.toHaveBeenCalled();
-		expect($('[data-message]').textContent).toBe('Starts today at 21:34');
-		expect($('[data-hint]').textContent).not.toMatch(/remind/i);
-		await press('LEFT DOWN');
+		await press('GREEN RIGHT DOWN');
 		down('OK');
 		down('OK', {repeat: true});
 		await settle(50);
@@ -293,37 +430,35 @@ describe('Live TV', () => {
 	});
 });
 
-describe('the menu', () => {
-	test('only OK opens a page of the full app', async () => {
-		await begin();
-		await press('LEFT LEFT DOWN');
-		expect($('[data-fast-page="movies"]')).not.toBeNull();
-		await press('DOWN DOWN DOWN DOWN DOWN');
-		expect(openApp).not.toHaveBeenCalled();
-		for (const step of ['OK', 'DOWN DOWN DOWN OK', 'DOWN OK', 'DOWN OK', 'DOWN OK']) {
-			await press(step);
-			await settle(50);
-			await leaveApp();
-		}
-		expect(launches()).toEqual([
-			{type: 'now'}, {type: 'library', name: 'TV Shows'}, {type: 'library', name: 'Anime'}, {type: 'search'}, {type: 'settings'}
-		]);
-	});
-});
-
 describe('speed', () => {
-	test('few rows are in the page after any key', async () => {
-		await begin();
+	test('few rows and tiles are in the page after any key', async () => {
+		await beginSport();
+		for (let i = 0; i < 40; i++) {
+			await press(i < 20 ? 'DOWN' : 'RIGHT DOWN');
+			expect($$('[data-event]').length).toBeLessThanOrEqual(30);
+		}
+		await press('GREEN');
 		for (let i = 0; i < 20; i++) {
 			await press('DOWN');
 			expect($$('[data-channel-row]').length).toBeLessThanOrEqual(15);
 		}
-		await press('LEFT LEFT DOWN OK DOWN OK');
-		expect($('[data-fast-page="all"]')).not.toBeNull();
+		await press('YELLOW CHDN');
 		for (let i = 0; i < 20; i++) {
 			await press('DOWN');
 			expect($$('[data-row]').length).toBeLessThanOrEqual(5);
 		}
+		await press('CHDN');
+		expect($$('[data-row]').length).toBeLessThanOrEqual(7);
+	});
+
+	test('a move between two tiles adds and removes nothing in them', async () => {
+		await beginSport();
+		const changes = [];
+		const observer = new window.MutationObserver((list) => changes.push(...list));
+		observer.observe($('.fast-board'), {subtree: true, childList: true});
+		await press('DOWN RIGHT UP');
+		observer.disconnect();
+		expect(changes).toEqual([]);
 	});
 
 	test('a move in a row changes only the two cards and the place of the row', async () => {
@@ -385,13 +520,14 @@ describe('speed', () => {
 		delete window.MessageChannel;
 	});
 
-	test('BLUE shows and hides the times', async () => {
+	test('INFO shows and hides the times, BLUE does not', async () => {
 		await begin();
+		await press('BLUE RED');
 		expect($('[data-speed]')).toBeNull();
-		await press('DOWN BLUE');
+		await press('DOWN INFO');
 		await settle(50);
 		expect($('[data-speed]').textContent).toMatch(/start\s+\d+ ms\nkey\s+median \d+\s+p95 \d+\s+worst \d+\s+count \d+\npage .*\napp /);
-		await press('BLUE');
+		await press('INFO');
 		expect($('[data-speed]')).toBeNull();
 		expect(summary([1, 2, 3, 4, 100])).toMatchObject({median: 3, worst: 100, count: 5});
 		expect(summary([])).toMatchObject({median: 0, count: 0});
@@ -413,6 +549,7 @@ describe('movies', () => {
 	test('a title page loads its own details and keeps its actions without them', async () => {
 		await begin();
 		await toTitle();
+		expect(hint()).toMatch(/RETURN\s*Back/);
 		expect(mockSession.loadDetails.mock.calls).toEqual([['m0']]);
 		expect($$('[data-row]').map((row) => row.dataset.row)).toEqual(['', 'Cast', 'Similar in your library']);
 		await press('DOWN OK');
@@ -438,6 +575,69 @@ describe('movies', () => {
 		expect(mockApi.setFavorite.mock.calls).toEqual([['m0', true]]);
 		expect(focused().textContent).toBe('Add to favourites');
 		expect($('[data-message]').textContent).toBe('That did not work. Try again.');
+	});
+});
+
+describe('All movies', () => {
+	const boxes = [{id: 'b1', title: 'Box', items: ['m0', 'm1', 'm2']}];
+	const toAll = () => press('YELLOW CHDN');
+
+	test('it shows the number of titles and offers what works there', async () => {
+		await begin();
+		await toAll();
+		expect(focused().dataset.card).toBe('m0');
+		expect($('[data-fast-page]').textContent).toContain('All movies226');
+		expect(hint()).toMatch(/OK\s*Open.*Filter.*Sort: A to Z.*Letter.*View/);
+		expect(hint()).not.toContain('All genres');
+		await press('DOWN');
+		expect(hint()).not.toContain('Filter');
+		await press('UP UP');
+		expect(focused().dataset.card).toBe('genre');
+		expect(hint()).toMatch(/OK\s*Change/);
+		await press('OK');
+		expect(focused().dataset.choice).toBe('All');
+		expect(hint()).toMatch(/^OK\s*Select\s*RETURN\s*Close$/);
+		await press('DOWN OK');
+		expect($('[data-choice]')).toBeNull();
+		expect(hint()).toContain('All genres');
+	});
+
+	test('no match leaves a text and the filter bar', async () => {
+		mockSession.loadMovies.mockResolvedValue([parseMovie(rawMovie(1))]);
+		await begin();
+		await toAll();
+		await press('UP RIGHT RIGHT OK DOWN DOWN OK');
+		expect($('[data-empty]').textContent).toBe('Nothing matches these filters');
+		expect(focused().dataset.card).toBe('show');
+	});
+
+	test.each([[{}, '3', 1], [{fastCollections: 'one'}, '3', 1], [{fastCollections: 'each'}, undefined, 3]])(
+		'with %j a collection has one poster or each title its own', async (settings, badge, posters) => {
+			mockSession.loadBoxes.mockResolvedValue(boxes);
+			mockSession.loadMovies.mockResolvedValue([0, 1, 2].map((i) => parseMovie(rawMovie(i))));
+			await begin({settings});
+			await toAll();
+			expect($$('[data-row=""] [data-card]').slice(3)).toHaveLength(posters);
+			expect($('[data-badge]')?.dataset.badge).toBe(badge);
+		});
+
+	test('a change of the setting counts after the full app, without a restart', async () => {
+		mockSession.loadBoxes.mockResolvedValue(boxes);
+		await begin();
+		await toAll();
+		await press('0');
+		await settle(700);
+		mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {fastCollections: 'each'}});
+		await leaveApp();
+		expect($('[data-badge]')).toBeNull();
+		expect(focused().dataset.card).toBeDefined();
+	});
+
+	test('Genres asks for posters in the size the server keeps', async () => {
+		await begin();
+		await press('YELLOW CHDN CHDN');
+		expect(focused().textContent).toBe('Drama226 titles');
+		expect(focused().querySelector('img').src).toContain('fillWidth=214&fillHeight=321');
 	});
 });
 
@@ -472,17 +672,17 @@ describe('the way into the full app and back', () => {
 	test('a full app that fails to open leaves the page usable', async () => {
 		openApp.mockRejectedValue(new Error('chunk'));
 		await begin();
-		await press('OK');
+		await press('GREEN OK');
 		await settle(50);
 		expect(root.style.display).toBe('');
 		expect($('[data-message]').textContent).toBe('That did not open. Try again.');
 		await press('DOWN');
-		expect(focused().textContent).toBe('News c1');
+		expect(focused().textContent).toContain('News c1');
 	});
 
 	test('an account that gets a PIN meanwhile stays in the full app', async () => {
 		await begin();
-		await press('OK');
+		await press('GREEN OK');
 		await settle(50);
 		mockSession.restoreSession.mockResolvedValue({status: 'app'});
 		await leaveApp();
@@ -493,13 +693,13 @@ describe('the way into the full app and back', () => {
 
 	test('without an answer after the player the pages stay, and a later refusal ends them', async () => {
 		await begin();
-		await press('OK');
+		await press('GREEN OK');
 		await settle(50);
 		mockSession.restoreSession.mockResolvedValue({status: 'offline', user: {Id: 'u1'}, settings: {}});
 		await leaveApp();
 		expect(openApp).toHaveBeenCalledTimes(1);
 		await press('DOWN');
-		expect(focused().textContent).toBe('News c1');
+		expect(focused().textContent).toContain('News c1');
 		mockSession.restoreSession.mockResolvedValue({status: 'app'});
 		await settle(61000);
 		expect(openApp).toHaveBeenCalledTimes(2);
@@ -528,6 +728,14 @@ describe('the way into the full app and back', () => {
 			{type: 'remote', name: 'playItems', args: [['m1'], {startIndex: 0}]},
 			{type: 'remote', name: 'goToSearch', args: ['search']}
 		]);
+	});
+
+	test('a shared link drops a page that still waits', async () => {
+		await begin();
+		await press('BLUE');
+		mockRemote.ref.current.playYouTube('link');
+		await settle(1000);
+		expect(launches()).toEqual([{type: 'remote', name: 'playYouTube', args: ['link']}]);
 	});
 
 	test('a title watched on another device changes here too', async () => {
@@ -566,12 +774,20 @@ describe('RETURN and EXIT', () => {
 		expect(mockExitApp).not.toHaveBeenCalled();
 	});
 
+	test('it says so first on every page at the top, and goes back to it from below', async () => {
+		await begin();
+		await press('YELLOW RIGHT CHDN RETURN');
+		expect(pageName()).toBe('movies');
+		expect(focused().dataset.card).toBe('m1');
+		await press('RETURN');
+		expect($('[data-message]').textContent).toBe('Press RETURN again to close Moonfin');
+	});
+
 	test.each(['EXIT', 'GUIDE'])('%s goes to Live TV', async (name) => {
 		await begin();
 		await toTitle();
 		await press(name);
 		expect($('[data-fast-page="live"]')).not.toBeNull();
-		expect(focused().dataset.menuItem).toBeUndefined();
 		expect(mockExitApp).not.toHaveBeenCalled();
 	});
 });

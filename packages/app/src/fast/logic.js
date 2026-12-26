@@ -2,11 +2,21 @@
 
 const MIN = 60000;
 const HALF_HOUR = 30 * MIN;
-export const WINDOW_MS = 180 * MIN;
+export const WINDOW_MS = 210 * MIN;
 export const GUIDE_MS = 36 * 60 * MIN;
 const EXIT_MS = 3000;
-export const MENU = ['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings'];
-const MENU_PAGES = {'Live TV': 'live', Movies: 'movies'};
+const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
+export const PAGES = ['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings'];
+const PAGE_KEYS = {RED: 'now', GREEN: 'live', YELLOW: 'movies', EXIT: 'live', GUIDE: 'live'};
+const VIEWS = ['Overview', 'All movies', 'Genres', 'Collections'];
+const VIEW_PAGES = ['movies', 'all', 'genres', 'collections'];
+export const FOLLOW = [
+	{v: 'FC Arsenal', sp: 'Football', lg: 'Premier League', k: 'team', p: 3},
+	{v: 'Darts World Championship', sp: 'Darts', lg: 'Darts World Championship', k: 'league', p: 3},
+	{v: 'Snooker', sp: 'Snooker', k: 'sport', p: 2},
+	{v: 'Bundesliga', sp: 'Football', lg: 'Bundesliga', k: 'league', p: 2},
+	{v: 'NFL', sp: 'American football', lg: 'NFL', k: 'league', p: 1}
+];
 
 const two = (n) => String(n).padStart(2, '0');
 export const clock = (ms) => {
@@ -45,20 +55,44 @@ const sportOf = (title, episode, raw) => {
 };
 
 // "Live PL: A - B, 17. Spieltag" is shown as "A – B" with "Premier League" and "17. Spieltag" beside it.
-const splitSportTitle = (title, sport) => {
+const splitSportTitle = (title, sport, episode) => {
 	const bare = title.replace(/^Live\s+/, '');
 	const parts = bare.match(/^([^:]+?)(?: \d\d\/\d\d)?\s*:\s*(.*)$/);
-	const league = parts ? LEAGUES[parts[1].trim()] || parts[1].trim() : '';
+	let league = parts ? LEAGUES[parts[1].trim()] || parts[1].trim() : '';
 	const rest = (parts ? parts[2] : bare).split(' : ').pop();
-	const teams = TEAM_SPORTS.includes(sport) && rest.match(/^(.+?)\s+[-@]\s+([^,:]+)(?:,\s*(.*))?$/);
-	if (!teams || /^Tag \d+|Analyse/.test(teams[1])) return {title: bare};
-	return {title: `${teams[1].trim()} – ${teams[2].trim()}`, league, info: teams[3] || ''};
+	const match = (home, away, info = '') => ({
+		title: `${home.trim()} – ${away.trim()}`, teams: [home.trim(), away.trim()], league, info: info.trim()
+	});
+	if (/^NFL LIVE\b/i.test(title)) {
+		league = 'NFL';
+		const game = episode.match(/([^:]+?)\s+(?:at|@)\s+([^:,]+)$/);
+		const played = episode.match(/week (\d+)/i);
+		return game ? match(game[1], game[2], played ? `Week ${played[1]}` : '') : {title: bare, league};
+	}
+	// "Darts Live - WM 3. Runde" names a programme, not two sides.
+	const named = /^\S+ Live - /i.test(bare);
+	const teams = !named && TEAM_SPORTS.includes(sport) && rest.match(/^(.+?)\s+[-@]\s+([^,:]+)(?:,\s*(.*))?$/);
+	const real = teams && !/^Tag \d+|Analyse/.test(teams[1]);
+	if (sport === 'Darts' && /world darts|\bWM\b/i.test(`${title} ${episode}`)) {
+		league = 'Darts World Championship';
+		if (!real) {
+			const day = rest.match(/^Tag (\d+)\s*-\s*Session (\d+)/);
+			const round = rest.match(/\d+\. Runde/);
+			return {title: league, league, info: day ? `Day ${day[1]}, session ${day[2]}` : round ? round[0] : ''};
+		}
+	}
+	if (sport === 'Snooker' && /^snooker$/i.test(league)) return {title: `Snooker ${rest.trim()}`, league: rest.trim(), info: episode};
+	if (real) return match(teams[1], teams[2], teams[3]);
+	const week = league === 'NFL' && bare.match(/^(.*), (Week \d+)$/i);
+	return week ? {title: week[1], league, info: week[2]} : {title: bare, league};
 };
 
 export const parseProgram = (raw) => {
 	const name = (raw.Name || '').trim();
 	const episode = (raw.EpisodeTitle || '').trim();
 	const sport = sportOf(name, episode, raw);
+	const announced = /^Es folgt/.test(name);
+	const live = Boolean(sport) && /\blive\b/i.test(name) && !announced;
 	return {
 		id: raw.Id,
 		channelId: raw.ChannelId,
@@ -68,8 +102,13 @@ export const parseProgram = (raw) => {
 		end: Date.parse(raw.EndDate),
 		overview: (raw.Overview || '').replace(/\s+/g, ' ').trim().slice(0, 300),
 		sport,
-		live: Boolean(sport) && /\blive\b/i.test(name) && !/^Es folgt/.test(name),
-		...(sport ? splitSportTitle(name, sport) : null)
+		live,
+		// Eurosport never says whether it is live or a replay.
+		onTv: Boolean(sport) && !announced && !/\blive\b/i.test(name) && /eurosport/i.test(raw.ChannelName || ''),
+		teams: [],
+		league: '',
+		info: '',
+		...(sport && !announced ? splitSportTitle(name, sport, episode) : null)
 	};
 };
 
@@ -82,12 +121,90 @@ export const lineups = (channels, programs, now) => {
 	}));
 	const known = (channel) => Boolean((programs[channel.Id] || []).length);
 	return [
-		{name: 'On now', channels: channels.filter((channel) => programAt(programs, channel, now))},
+		{name: 'All channels', channels: channels.filter((channel) => programAt(programs, channel, now))},
 		...Object.keys(tags).sort((a, b) => a.localeCompare(b)).map((name) => ({
 			name,
 			channels: [...tags[name].filter(known), ...tags[name].filter((channel) => !known(channel))]
 		}))
 	];
+};
+
+// ---- events ----
+
+const sameEvent = (a, b) => a.sport === b.sport && a.title === b.title && Math.abs(a.start - b.start) < 40 * MIN;
+const todayEnds = (now) => midnight(now, 1) + 6 * 60 * MIN;
+
+// The best follow that fits: its level first, then team before competition before sport.
+const followOf = (follow, event) => follow.reduce((best, entry, index) => {
+	if (entry.sp !== event.sport) return best;
+	const fit = entry.k === 'sport' ? 1 : entry.k === 'league' ? event.league === entry.v && 2 : event.teams.includes(entry.v) && 3;
+	const score = fit && entry.p * 10 + fit;
+	return score && (!best || score > best.score) ? {score, index} : best;
+}, null);
+
+export const findEvents = (channels, programs, follow, now) => {
+	const found = [];
+	// The running ones first, so an event is named after a channel that shows it now.
+	[true, false].forEach((running) => channels.forEach((channel) => (programs[channel.Id] || []).forEach((program) => {
+		if (!(program.live || program.onTv) || program.end <= now || (program.start <= now) !== running) return;
+		const twin = found.find((event) => sameEvent(event, program));
+		if (twin) twin.count++;
+		else found.push({...program, channel, count: 1});
+	})));
+	const ranked = found.map((event, order) => {
+		const by = followOf(follow, event);
+		return {event, order, by, group: by ? Number(!event.live) : 2};
+	});
+	const on = ranked
+		.filter(({event, by}) => event.start <= now && (by || event.live))
+		.sort((a, b) => a.group - b.group || (a.by && b.by ? b.by.score - a.by.score || a.by.index - b.by.index : 0) || a.order - b.order)
+		.map(({event}) => event);
+	const coming = ranked
+		.filter(({event}) => event.start > now && event.live)
+		.sort((a, b) => a.event.start - b.event.start || a.order - b.order)
+		.map(({event}) => event);
+	const today = coming.filter((event) => event.start < todayEnds(now));
+	return {on, later: today.length || on.length ? today : coming.slice(0, 1)};
+};
+
+const boardTiles = (on, later) => {
+	const main = on.length ? on : later.slice(0, 1);
+	const tile = (event, big, late, x, y, w, h) => ({id: event.id, event, big, late, x, y, w, h});
+	return [
+		...main.map((event, i) => (i
+			? tile(event, false, false, 400 + (i - 1) % 2 * 482, 408 + Math.floor((i - 1) / 2) * 184, 466, 172)
+			: tile(event, true, false, 400, 112, 948, 280))),
+		...later.slice(on.length ? 0 : 1).map((event, i) => tile(event, false, true, 1388, 112 + i * 122, 452, 112))
+	];
+};
+
+export const boardOf = (state) => {
+	const minute = Math.floor(state.now / MIN);
+	let board = state.board;
+	if (!board || board.minute !== minute || board.programs !== state.programs || board.follow !== state.follow || board.sport !== state.sport) {
+		const {on, later} = findEvents(state.channels, state.programs, state.follow, state.now);
+		const sports = [...on, ...later].map((event) => event.sport).filter((sport, i, all) => all.indexOf(sport) === i);
+		if (!sports.includes(state.sport)) state.sport = '';
+		const only = (events) => (state.sport ? events.filter((event) => event.sport === state.sport) : events);
+		const running = only(on);
+		const tiles = boardTiles(running, only(later));
+		board = state.board = {
+			minute, programs: state.programs, follow: state.follow, sport: state.sport, sports, tiles,
+			title: running.length ? 'On now' : tiles.length ? 'Nothing live. Next:' : ''
+		};
+	}
+	return board;
+};
+
+// The focus stays with its event while the board holds it, also when another channel names it now.
+export const eventFocus = (state) => {
+	const {tiles} = boardOf(state);
+	const {pick} = state;
+	let at = pick ? tiles.findIndex((tile) => tile.id === pick.id) : -1;
+	if (at < 0 && pick) at = tiles.findIndex((tile) => sameEvent(tile.event, pick));
+	at = Math.max(0, at);
+	state.pick = tiles[at]?.event || null;
+	return at;
 };
 
 // ---- movies ----
@@ -137,38 +254,25 @@ export const parseMovie = (raw) => ({
 
 const ROW_LIMIT = 18;
 const PER_LINE = 6;
+const GENRES_PER_LINE = 4;
 const sortKey = (title) => title.replace(/^(The|A|An) /i, '');
 const byTitle = (a, b) => sortKey(a.title).localeCompare(sortKey(b.title));
-const byRating = (a, b) => b.rating - a.rating;
-const byAdded = (a, b) => (a.added < b.added ? 1 : a.added > b.added ? -1 : 0);
-const SORTS = {
-	'A to Z': (all) => all.slice().sort(byTitle),
-	Newest: (all) => all.slice().sort(byAdded),
-	'Best rated': (all) => all.slice().sort(byRating),
-	'Not watched': (all) => all.filter((m) => !m.played).sort(byTitle)
-};
+const byRating = (a, b) => b.rating - a.rating || byTitle(a, b);
+const byAdded = (a, b) => (a.added < b.added ? 1 : a.added > b.added ? -1 : byTitle(a, b));
+const SORTS = {'A to Z': byTitle, Newest: byAdded, 'Best rated': byRating};
+const SHOWS = ['All', 'Not watched', 'Watched'];
 
 const indexById = (movies) => movies.reduce((all, movie) => {
 	all[movie.id] = movie;
 	return all;
 }, {});
 const boxMovies = (box, byId) => box.items.map((item) => byId[item.id || item]).filter(Boolean);
-const lines = (title, items) => {
+const boxCard = (box, byId) => ({...box, box: true, count: boxMovies(box, byId).length});
+const boxCards = (boxes, byId) => boxes.map((box) => boxCard(box, byId)).filter((box) => box.count);
+const lines = (title, items, kind = 'poster', size = PER_LINE) => {
 	const out = [];
-	for (let i = 0; i < items.length; i += PER_LINE) out.push({title: i ? '' : title, kind: 'poster', items: items.slice(i, i + PER_LINE)});
+	for (let i = 0; i < items.length; i += size) out.push({title: i ? '' : title, kind, items: items.slice(i, i + size)});
 	return out;
-};
-
-const genreChips = (movies) => {
-	const counts = {};
-	movies.forEach((movie) => movie.genres.forEach((name) => {
-		counts[name] = (counts[name] || 0) + 1;
-	}));
-	return [
-		{id: 'All movies', title: 'All movies', count: movies.length},
-		...Object.keys(counts).filter((name) => counts[name] > 2).sort((a, b) => counts[b] - counts[a])
-			.map((name) => ({id: name, title: name, genre: name, count: counts[name]}))
-	];
 };
 
 export const movieRows = (movies, boxes) => {
@@ -183,11 +287,52 @@ export const movieRows = (movies, boxes) => {
 		{title: 'Continue', kind: 'poster', items: movies.filter((m) => m.pos > 0)},
 		{title: 'New, not watched', kind: 'poster', items: fresh.slice().sort(byAdded).slice(0, ROW_LIMIT)},
 		{title: 'Next in a collection you started', kind: 'poster', items: next},
-		{title: 'All movies and genres', kind: 'chip', items: genreChips(movies)},
 		{title: 'Best rated, not watched', kind: 'poster', items: fresh.slice().sort(byRating).slice(0, ROW_LIMIT)},
 		{title: 'Short evening: under 100 minutes', kind: 'poster', items: fresh.filter((m) => m.min > 50 && m.min < 100).sort(byRating).slice(0, ROW_LIMIT)},
-		{title: 'Collections', kind: 'poster', items: boxes.filter((box) => boxMovies(box, byId).length).map((box) => ({...box, box: true}))}
+		{title: 'Collections', kind: 'poster', items: boxCards(boxes, byId)}
 	].filter((row) => row.items.length);
+};
+
+const genreCounts = (movies) => {
+	const counts = {};
+	movies.forEach((movie) => movie.genres.forEach((name) => {
+		counts[name] = (counts[name] || 0) + 1;
+	}));
+	return Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b)).map((value) => ({value, count: counts[value]}));
+};
+
+const genreRows = (movies) => lines('', genreCounts(movies).map(({value, count}) => ({
+	id: value, title: value, count, posters: movies.filter((movie) => movie.genres.includes(value)).sort(byRating).slice(0, 2)
+})), 'genre', GENRES_PER_LINE);
+
+// The filtered titles as posters. A collection stands for two or more of its titles.
+const allRows = (state, page) => {
+	const {genre, sort, show: seen} = state.filter;
+	const found = state.movies
+		.filter((m) => (genre === 'All' || m.genres.includes(genre)) && (seen === 'All' || m.played === (seen === 'Watched')))
+		.sort(SORTS[sort]);
+	page.count = found.length;
+	let cards = found;
+	if (state.onePoster) {
+		const all = indexById(state.movies);
+		const matching = indexById(found);
+		const grouped = {};
+		state.boxes.forEach((box) => {
+			const inside = boxMovies(box, matching).filter((movie) => !grouped[movie.id]);
+			if (inside.length < 2) return;
+			const card = boxCard(box, all);
+			inside.forEach((movie) => {
+				grouped[movie.id] = card;
+			});
+		});
+		cards = found.map((movie) => grouped[movie.id] || movie).filter((card, i, list) => list.indexOf(card) === i);
+		if (sort === 'A to Z') cards.sort(byTitle);
+	}
+	const filter = (id, title, value) => ({id, title, value});
+	return [
+		{title: '', kind: 'filter', items: [filter('genre', 'Genre', genre), filter('sort', 'Sort', sort), filter('show', 'Show', seen)]},
+		...lines('', cards)
+	];
 };
 
 export const minutesLeft = (movie) => `${Math.round(movie.min * (100 - movie.pos) / 100)} min left`;
@@ -213,11 +358,6 @@ const titleRows = (state, movie) => {
 	].filter((row) => row.items.length);
 };
 
-const allRows = (state, page) => [
-	{title: '', kind: 'chip', items: Object.keys(SORTS).map((name) => ({id: name, title: name, sort: name, checked: name === page.sort}))},
-	...lines('', SORTS[page.sort](page.genre ? state.movies.filter((m) => m.genres.includes(page.genre)) : state.movies))
-];
-
 // ---- state ----
 
 export const top = (state) => state.stack[state.stack.length - 1];
@@ -226,14 +366,17 @@ export const movieById = (state, id) => state.movies.find((movie) => movie.id ==
 const buildRows = (state, page) => {
 	if (page.type === 'movies') return movieRows(state.movies, state.boxes);
 	if (page.type === 'all') return allRows(state, page);
+	if (page.type === 'genres') return genreRows(state.movies);
+	if (page.type === 'collections') return lines('', boxCards(state.boxes, indexById(state.movies)));
 	if (page.type === 'title') return titleRows(state, movieById(state, page.id));
 	if (page.type === 'person') return lines('In your library', (state.people[page.id] || []).map((movie) => movieById(state, movie.id)));
 	return lines('In the order of release', boxMovies(state.boxes.find((box) => box.id === page.id), indexById(state.movies)));
 };
 
-// The rows of a page stay the same object until the data or the sort order changes.
+// The rows of a page stay the same object until the data or the filters change.
 export const rowsOf = (state, page = top(state)) => {
-	const stamp = `${state.version}|${page.sort}`;
+	const {genre, sort, show: seen} = state.filter;
+	const stamp = `${state.version}|${genre}|${sort}|${seen}`;
 	if (page.stamp !== stamp) {
 		page.stamp = stamp;
 		page.rows = buildRows(state, page);
@@ -298,6 +441,7 @@ export const changeGuide = (state, changes) => {
 	const before = state.lineups && selectedChannel(state);
 	Object.assign(state, changes);
 	state.lineups = lineups(state.channels, state.programs, state.now);
+	state.board = null;
 	state.guideEnd = Object.keys(state.programs).reduce((end, id) => {
 		const list = state.programs[id];
 		return list.length ? Math.max(end, list[list.length - 1].end) : end;
@@ -308,15 +452,18 @@ export const changeGuide = (state, changes) => {
 	live.channel = at >= 0 ? at : clamp(live.channel, lineupOf(state).length);
 };
 
-export const createState = ({now, channels = [], programs = {}, movies = [], boxes = [], details = {}, closeOnBack}) => {
+export const createState = ({
+	now, channels = [], programs = {}, movies = [], boxes = [], details = {}, closeOnBack, follow = FOLLOW, onePoster = true
+}) => {
 	const state = {
-		now, channels, programs, movies, boxes, details,
+		now, channels, programs, movies, boxes, details, follow, onePoster,
 		// true: RETURN at the top closes the app. false: it never does. Undefined: it asks first.
 		closeOnBack,
-		people: {}, others: {}, version: 0, menu: false, menuIndex: 1, message: '', exitAskedAt: 0,
+		people: {}, others: {}, version: 0, message: '', exitAskedAt: 0, asked: '', choice: null, sport: '', pick: null,
+		filter: {genre: 'All', sort: 'A to Z', show: 'All'},
 		live: {group: 0, channel: 0, zone: 'grid', at: 0, from: 0, jump: 0}
 	};
-	show(state, [{type: 'live'}]);
+	show(state, [{type: 'now'}]);
 	changeGuide(state);
 	return state;
 };
@@ -405,30 +552,19 @@ const showTime = (state, at, moveWindow) => {
 const liveKey = (state, name) => {
 	const {live} = state;
 	const channels = lineupOf(state);
-	const groups = state.lineups.length;
-	if (live.zone === 'grid' && !channels.length) live.zone = 'groups';
-	if (live.zone === 'groups') {
-		if (name === 'UP' || name === 'DOWN') {
-			live.group = clamp(live.group + (name === 'UP' ? -1 : 1), groups);
-			live.channel = 0;
-		}
-		if (name === 'LEFT') state.menu = true;
-		if ((name === 'RIGHT' || name === 'OK') && channels.length) live.zone = 'grid';
-		return null;
-	}
+	if (!channels.length) return null;
 	if (live.zone === 'jumps') {
 		const all = jumps(state);
 		const at = clamp(live.jump, all.length);
-		if (name === 'LEFT' && !at) live.zone = 'groups';
-		else if (name === 'LEFT' || name === 'RIGHT') {
+		if (name === 'LEFT' || name === 'RIGHT') {
 			live.jump = clamp(at + (name === 'LEFT' ? -1 : 1), all.length);
-			showTime(state, all[live.jump].at, true);
+			if (live.jump !== at) showTime(state, all[live.jump].at, true);
 		}
 		if (name === 'DOWN' || name === 'OK') live.zone = 'grid';
 		return null;
 	}
 	live.channel = clamp(live.channel, channels.length);
-	const {cells, index, program} = selectedCell(state);
+	const {cells, index} = selectedCell(state);
 	if (name === 'UP') {
 		if (live.channel) live.channel--;
 		else {
@@ -438,15 +574,68 @@ const liveKey = (state, name) => {
 	}
 	if (name === 'DOWN') live.channel = clamp(live.channel + 1, channels.length);
 	if (name === 'RIGHT' && cells[index + 1]) showTime(state, cells[index + 1].start);
-	if (name === 'LEFT') {
-		if (index && cells[index].start > state.now) showTime(state, cells[index - 1].start);
-		else live.zone = 'groups';
-	}
+	if (name === 'LEFT' && index && cells[index].start > state.now) showTime(state, cells[index - 1].start);
 	if (name === 'OK') {
-		if (!program) state.message = 'No programme at this time';
-		else if (program.start <= state.now) return {type: 'channel', channel: channels[live.channel], lineup: channels};
-		else state.message = `Starts ${program.start < midnight(state.now, 1) ? 'today' : dayName(program.start, state.now)} at ${clock(program.start)}`;
+		const channel = channels[live.channel];
+		if (programAt(state.programs, channel, state.now)) return {type: 'channel', channel, lineup: channels};
+		state.message = `No programme on ${channel.Name}`;
 	}
+	return null;
+};
+
+// ---- now ----
+
+// The nearest tile in that direction. Left and right also reach a part that has no tile on the same height.
+const nearest = (tiles, from, name) => {
+	const sideways = name === 'LEFT' || name === 'RIGHT';
+	const way = name === 'LEFT' || name === 'UP' ? -1 : 1;
+	let best = from;
+	let least = Infinity;
+	tiles.forEach((tile) => {
+		let cost;
+		if (sideways) {
+			const gap = (tile.x - from.x) * way;
+			if (gap <= 0) return;
+			cost = tile.y < from.y + from.h && tile.y + tile.h > from.y
+				? gap * 4 + Math.abs(tile.y - from.y)
+				: 1e6 + Math.abs(tile.y + tile.h / 2 - from.y - from.h / 2) * 4 + gap;
+		} else {
+			const gap = way > 0 ? tile.y - from.y - from.h : from.y - tile.y - tile.h;
+			if (tile.late !== from.late || gap < 0) return;
+			const under = tile.x < from.x + from.w && tile.x + tile.w > from.x;
+			cost = gap * 4 + Math.abs(tile.x + tile.w / 2 - from.x - from.w / 2) * (under ? 0.1 : 3);
+		}
+		if (cost < least) {
+			least = cost;
+			best = tile;
+		}
+	});
+	return best;
+};
+
+const showInGuide = (state, event) => {
+	const holds = (entry) => entry.channels.some((channel) => channel.Id === event.channel.Id);
+	let group = state.lineups.findIndex((entry, i) => i && holds(entry));
+	if (group < 0 && holds(state.lineups[0])) group = 0;
+	if (group < 0) {
+		state.message = `${clock(event.start)} on ${event.channel.Name}`;
+		return;
+	}
+	goTo(state, 'live'); // eslint-disable-line no-use-before-define
+	state.live.group = group;
+	state.live.channel = lineupOf(state).findIndex((channel) => channel.Id === event.channel.Id);
+	const cell = cellsOf(state, event.channel).find((entry) => entry.program?.id === event.id);
+	showTime(state, cell ? cell.start : event.start, true);
+};
+
+const nowKey = (state, name) => {
+	const {tiles} = boardOf(state);
+	if (!tiles.length) return null;
+	const tile = tiles[eventFocus(state)];
+	if (name === 'OK') {
+		if (tile.event.start <= state.now) return {type: 'channel', channel: tile.event.channel, lineup: state.lineups[0].channels};
+		showInGuide(state, tile.event);
+	} else if (ARROWS.includes(name)) state.pick = nearest(tiles, tile, name).event;
 	return null;
 };
 
@@ -458,12 +647,27 @@ const digitOf = (title) => {
 	return /\d/.test(first) ? first : String(LETTERS.findIndex((letters) => letters.includes(first)));
 };
 
+const optionsOf = (state, id) => {
+	if (id === 'genre') return [{value: 'All', count: state.movies.length}, ...genreCounts(state.movies)];
+	return (id === 'sort' ? Object.keys(SORTS) : SHOWS).map((value) => ({value}));
+};
+
+// Back to the first poster, or the filter bar when nothing matches.
+const firstPoster = (page) => {
+	page.row = 1;
+	page.columns = {0: page.columns[0]};
+};
+
 const choose = (state, row, item) => {
 	const page = top(state);
-	if (row.kind === 'chip') {
-		if (item.sort) {
-			page.row = 1;
-		} else open(state, {type: 'all', title: item.genre ? `${item.genre}: movies` : 'All movies', genre: item.genre, sort: 'A to Z'});
+	if (row.kind === 'filter') {
+		const options = optionsOf(state, item.id);
+		state.choice = {key: item.id, options, index: options.findIndex((option) => option.value === state.filter[item.id])};
+		return null;
+	}
+	if (row.kind === 'genre') {
+		state.filter = {...state.filter, genre: item.id};
+		goTo(state, 'all'); // eslint-disable-line no-use-before-define
 		return null;
 	}
 	if (row.kind === 'cast') {
@@ -494,9 +698,15 @@ const shelfKey = (state, name) => {
 	const page = top(state);
 	const rows = rowsOf(state);
 	const {row, column, item} = focusOf(state);
-	const letters = page.type === 'all';
+	const library = page.type === 'all';
 	if (/^\d$/.test(name)) {
-		if (!letters) return null;
+		if (!library) return null;
+		if (name === '1') {
+			const sorts = Object.keys(SORTS);
+			state.filter = {...state.filter, sort: sorts[(sorts.indexOf(state.filter.sort) + 1) % sorts.length]};
+			if (row) firstPoster(page);
+			return null;
+		}
 		for (let r = 1; r < rows.length; r++) {
 			const c = rows[r].items.findIndex((movie) => digitOf(movie.title) === name);
 			if (c >= 0) {
@@ -507,50 +717,51 @@ const shelfKey = (state, name) => {
 		}
 		return null;
 	}
-	if (name === 'LEFT' && !column) {
-		if (state.stack.length > 1) up(state);
-		else state.menu = true;
-		return null;
-	}
 	if (!item) return null;
 	if (name === 'OK') return choose(state, rows[row], item);
-	if (name === 'LEFT' || name === 'RIGHT') {
-		const next = clamp(column + (name === 'LEFT' ? -1 : 1), rows[row].items.length);
-		setColumn(state, row, next);
-		if (letters && !row) {
-			page.sort = rows[0].items[next].sort;
-			page.columns = {0: next};
-		}
-	}
+	if (name === 'LEFT' || name === 'RIGHT') setColumn(state, row, clamp(column + (name === 'LEFT' ? -1 : 1), rows[row].items.length));
 	if (name === 'UP' || name === 'DOWN') {
 		page.row = clamp(row + (name === 'UP' ? -1 : 1), rows.length);
 		// The lines of a grid keep the column.
-		if (letters && page.row && row) setColumn(state, page.row, column);
+		const grid = VIEW_PAGES.indexOf(page.type) > 0;
+		if (grid && page.row !== row && rows[row].kind !== 'filter' && rows[page.row].kind !== 'filter') setColumn(state, page.row, column);
 	}
 	return null;
 };
 
 // ---- keys ----
 
-const pageIndex = (state) => MENU.findIndex((name) => MENU_PAGES[name] === state.stack[0].type);
+const pageOf = (type) => (type === 'now' || type === 'live' ? {type} : {type, row: type === 'all' ? 1 : 0, columns: {}});
+
 const goTo = (state, type) => {
-	show(state, [type === 'live' ? {type} : {type, row: 0, columns: {}}]);
+	const page = pageOf(type);
+	// RETURN from the other views comes back to the overview as it was left.
+	if (type === 'movies') state.overview = page;
+	state.choice = null;
+	show(state, [page]);
 	if (type === 'live') resetLive(state);
 };
 
-const menuKey = (state, name) => {
-	const page = MENU_PAGES[MENU[state.menuIndex]];
-	if (name === 'UP' || name === 'DOWN') {
-		state.menuIndex = (state.menuIndex + (name === 'UP' ? MENU.length - 1 : 1)) % MENU.length;
-		const next = MENU_PAGES[MENU[state.menuIndex]];
-		if (next && next !== state.stack[0].type) goTo(state, next);
+export const viewsOf = (state) => {
+	if (state.page === 'now') {
+		const names = ['All sports', ...boardOf(state).sports];
+		return {label: 'Sport', names, index: Math.max(0, names.indexOf(state.sport))};
 	}
-	if (name === 'OK' && !page) return {type: 'menu', name: MENU[state.menuIndex]};
-	if (name === 'OK' || name === 'RIGHT') {
-		if (state.page === 'movies' && !state.movies.length) state.message = 'The movies are not loaded yet';
-		else state.menu = false;
-	}
-	return null;
+	if (state.page === 'live') return {label: 'Bouquet', names: state.lineups.map((group) => group.name), index: state.live.group};
+	return {label: 'View', names: VIEWS, index: VIEW_PAGES.indexOf(state.stack[0].type)};
+};
+
+const turnView = (state, step) => {
+	const {names, index} = viewsOf(state);
+	const next = (index + step + names.length) % names.length;
+	if (state.page === 'now') {
+		state.sport = next ? names[next] : '';
+		state.pick = null;
+	} else if (state.page === 'live') {
+		state.live.group = next;
+		state.live.channel = 0;
+		resetLive(state);
+	} else goTo(state, VIEW_PAGES[next]);
 };
 
 const topBack = (state) => {
@@ -561,21 +772,56 @@ const topBack = (state) => {
 	return null;
 };
 
+const back = (state) => {
+	const {type} = top(state);
+	if (state.choice) state.choice = null;
+	else if (state.stack.length > 1) up(state);
+	else if (type === 'all' && state.filter.genre !== 'All') {
+		const {genre} = state.filter;
+		state.filter = {...state.filter, genre: 'All'};
+		goTo(state, 'genres');
+		const rows = rowsOf(state);
+		const row = rows.findIndex((entry) => entry.items.some((item) => item.id === genre));
+		if (row >= 0) {
+			top(state).row = row;
+			setColumn(state, row, rows[row].items.findIndex((item) => item.id === genre));
+		}
+	} else if (VIEW_PAGES.indexOf(type) > 0) show(state, [state.overview || pageOf('movies')]);
+	else return topBack(state);
+	return null;
+};
+
+const choiceKey = (state, name) => {
+	const {choice} = state;
+	if (name === 'UP' || name === 'DOWN') choice.index = clamp(choice.index + (name === 'UP' ? -1 : 1), choice.options.length);
+	if (name !== 'OK') return;
+	state.filter = {...state.filter, [choice.key]: choice.options[choice.index].value};
+	state.choice = null;
+	firstPoster(top(state));
+	top(state).row = 0;
+};
+
+// A page of the full app. The same key again asks for the second one.
+const askFor = (state, name, again) => {
+	const [first, second] = name === 'BLUE' ? ['TV Shows', 'Anime'] : ['Search', 'Settings'];
+	if (again) return {type: 'menu', name: second};
+	state.asked = name;
+	state.message = `Opening ${first}. Press ${name} again for ${second}`;
+	return {type: 'menu', name: first};
+};
+
 export const key = (state, name) => {
+	const {asked} = state;
+	state.asked = '';
 	state.message = '';
 	if (name !== 'RETURN') state.exitAskedAt = 0;
-	if (name === 'EXIT' || name === 'GUIDE') {
-		goTo(state, 'live');
-		state.menu = false;
-	} else if (name === 'RETURN') {
-		if (state.menu) state.menu = false;
-		else if (state.stack.length > 1) up(state);
-		else return topBack(state);
-	} else if (state.menu) return menuKey(state, name);
-	else {
-		const command = state.page === 'live' ? liveKey(state, name) : shelfKey(state, name);
-		if (state.menu) state.menuIndex = pageIndex(state);
-		return command;
-	}
+	if (name === 'BLUE' || name === '0') return askFor(state, name, asked === name);
+	if (PAGE_KEYS[name]) goTo(state, PAGE_KEYS[name]);
+	// RETURN while a page of the full app waits only takes that back.
+	else if (name === 'RETURN') return asked ? null : back(state);
+	else if (state.choice) choiceKey(state, name);
+	else if (name === 'CHUP' || name === 'CHDN') turnView(state, name === 'CHUP' ? -1 : 1);
+	else if (state.page === 'now') return nowKey(state, name);
+	else return state.page === 'live' ? liveKey(state, name) : shelfKey(state, name);
 	return null;
 };

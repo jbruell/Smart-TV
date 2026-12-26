@@ -239,6 +239,8 @@ export const defaultSettings = {
 	serverSortBy: 'name',
 	exitConfirmation: true,
 	fastStart: true,
+	// 'one' shows a collection as one poster in the fast library, 'each' every title.
+	fastCollections: 'one',
 	// The TV hub. Kept on this TV and never synced, since it can show before anyone signs in.
 	hubEnabled: false,
 	hubGallery: false,

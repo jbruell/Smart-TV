@@ -2,7 +2,7 @@ const mockStore = {settings: null};
 const mockAccounts = {active: null, all: []};
 const mockApi = {
 	getUserConfiguration: jest.fn(), getLiveTvChannels: jest.fn(), getLiveTvPrograms: jest.fn(), getItems: jest.fn(),
-	getItemForDetail: jest.fn(), getSimilar: jest.fn()
+	getItemForDetail: jest.fn(), getSimilar: jest.fn(), getLibraries: jest.fn(), getResumeItems: jest.fn(), getNextUp: jest.fn(), getEpisodes: jest.fn()
 };
 const mockSet = {server: jest.fn(), type: jest.fn(), auth: jest.fn()};
 const mockPins = {server: null};
@@ -27,7 +27,7 @@ jest.mock('../utils/signInPin', () => ({
 	refreshSignInPin: (record) => Promise.resolve(mockPins.server || record)
 }));
 
-const {loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, restoreSession} = require('./session');
+const {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession} = require('./session');
 
 const account = (userId, extra) => ({
 	serverId: 's1', url: 'http://server', userId, accessToken: `token-${userId}`, serverType: 'jellyfin', ...extra
@@ -119,7 +119,71 @@ describe('loading', () => {
 		expect(await loadMovies()).toMatchObject([{id: 'm1', title: 'Heat'}]);
 		expect(JSON.stringify(mockApi.getItems.mock.calls[0][0])).not.toMatch(/People|MediaStreams/);
 		await loadPerson('p1');
-		expect(mockApi.getItems.mock.calls[1][0]).toMatchObject({PersonIds: 'p1'});
+		expect(mockApi.getItems.mock.calls[1][0]).toMatchObject({PersonIds: 'p1', IncludeItemTypes: 'Movie,Series'});
+	});
+
+	const library = (Name, CollectionType = 'tvshows') => ({Id: `lib-${Name}`, Name, CollectionType});
+	const episode = (Id, SeriesId, ParentIndexNumber, IndexNumber, extra) => ({Id, SeriesId, ParentIndexNumber, IndexNumber, Type: 'Episode', ...extra});
+	const idsOf = (items) => items && items.map((item) => item.id);
+
+	test('the show libraries are found by their type, and anime by the name', async () => {
+		mockApi.getItems.mockImplementation(({ParentId}) => Promise.resolve({Items: [{Id: `in-${ParentId}`, Type: 'Series', UserData: {UnplayedItemCount: 2}}]}));
+		mockApi.getLibraries.mockResolvedValue({Items: [library('Series'), library('Kids'), library('My ANIME'), library('Films', 'movies')]});
+		mockApi.getResumeItems.mockResolvedValue({Items: [{Id: 'm1', Type: 'Movie'}, episode('e2', 's1', 1, 2)]});
+		mockApi.getNextUp.mockResolvedValue({Items: [episode('e5', 's2', 3, 5)]});
+		const {shows, anime, next} = await loadShows();
+		expect(idsOf(shows)).toEqual(['in-lib-Series', 'in-lib-Kids']);
+		expect(shows[0]).toMatchObject({series: true, unplayed: 2});
+		expect(idsOf(anime)).toEqual(['in-lib-My ANIME']);
+		expect(next).toMatchObject([{id: 'e2', showId: 's1', season: 1, number: 2}, {id: 'e5', showId: 's2', season: 3, number: 5}]);
+		expect(mockApi.getItems.mock.calls.map(([query]) => [query.IncludeItemTypes, query.ParentId])).toEqual([
+			['Series', 'lib-Series'], ['Series', 'lib-Kids'], ['Series', 'lib-My ANIME']
+		]);
+	});
+
+	test.each([[[library('Series')], ['in-lib-Series']], [[library('Anime')], ['in-lib-Anime']], [[], []]])(
+		'without a second kind of library there is no anime, and a failed Next Up leaves the shows: %j', async (libraries, shows) => {
+			mockApi.getItems.mockImplementation(({ParentId}) => Promise.resolve({Items: [{Id: `in-${ParentId}`}]}));
+			mockApi.getLibraries.mockResolvedValue({Items: libraries});
+			mockApi.getResumeItems.mockResolvedValue({Items: [episode('e2', 's1', 1, 2)]});
+			mockApi.getNextUp.mockRejectedValue(new Error('slow'));
+			const answer = await loadShows();
+			expect(idsOf(answer.shows)).toEqual(shows);
+			expect(answer).toMatchObject({anime: null, next: []});
+		});
+
+	test('a show has its episodes with a file in order, the specials last', async () => {
+		mockApi.getItemForDetail.mockResolvedValue({Id: 's1', People: []});
+		mockApi.getEpisodes.mockResolvedValue({Items: [
+			episode('sp', 's1', 0, 1), episode('b2', 's1', 2, 2, {LocationType: 'Virtual'}), episode('b1', 's1', 2, 1), episode('a2', 's1', 1, 2),
+			episode('a1', 's1', 1, 1, {UserData: {Played: true}})
+		]});
+		mockApi.getNextUp.mockResolvedValue({Items: [{Id: 'b1'}]});
+		const {episodes, play, cast} = await loadShow('s1');
+		expect(idsOf(episodes)).toEqual(['a1', 'a2', 'b1', 'sp']);
+		expect(play.id).toBe('b1');
+		expect(cast).toEqual([]);
+		mockApi.getNextUp.mockRejectedValue(new Error('no'));
+		expect((await loadShow('s1')).play.id).toBe('a2');
+	});
+
+	test('the actors come in pieces of 50 titles with a pause before each', async () => {
+		const titles = Array.from({length: 53}, (_, i) => ({Id: `t${i}`, People: i % 50 ? [] : [
+			{Id: 'p1', Name: 'Al', Type: 'Actor', PrimaryImageTag: 'x'}, {Id: 'p1', Name: 'Al', Type: 'Actor', PrimaryImageTag: 'x'},
+			{Id: 'p2', Name: 'Eve', Type: 'Director'}
+		]}));
+		const steps = [];
+		mockApi.getItems.mockImplementation(({StartIndex, Limit}) => {
+			steps.push(StartIndex);
+			return Promise.resolve({Items: titles.slice(StartIndex, StartIndex + Limit)});
+		});
+		const pause = () => {
+			steps.push('pause');
+			return Promise.resolve();
+		};
+		expect(await loadActors(pause)).toEqual([{id: 'p1', name: 'Al', tag: 'x', count: 2}]);
+		expect(steps).toEqual(['pause', 0, 'pause', 50]);
+		expect(mockApi.getItems.mock.calls[0][0]).toMatchObject({IncludeItemTypes: 'Movie,Series', Fields: 'People', Limit: 50});
 	});
 
 	test('a collection holds its movies in the order of release', async () => {

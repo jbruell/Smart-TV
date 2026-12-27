@@ -1,6 +1,6 @@
 import {
-	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, eventFocus, findEvents, focusOf, jumps, key, lineups, movieRows,
-	parseMovie, parseProgram, rowsOf, selectedCell, selectedChannel, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
+	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, eventFocus, findEvents, focusOf, jumps, key, lineups, movieById, movieRows,
+	parseEpisode, parseMovie, parseProgram, pickEpisode, rowsOf, sectionOf, selectedCell, selectedChannel, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
 } from './logic';
 
 const MIN = 60000;
@@ -238,6 +238,21 @@ describe('Live TV keys', () => {
 	});
 });
 
+const show = (Id, Name, extra) => movie(Id, Name, {Type: 'Series', RunTimeTicks: 0, Genres: ['drama'], ...extra});
+const SHOWS = [
+	show('s1', 'Bravo', {UserData: {UnplayedItemCount: 3}, DateCreated: '2026-02-01', ProductionYear: 2020}),
+	show('s2', 'Castle', {UserData: {UnplayedItemCount: 1}, CommunityRating: 9}),
+	show('s3', 'Delta', {UserData: {UnplayedItemCount: 0, Played: true}, DateCreated: '2026-03-01', Genres: ['comedy']}),
+	show('s4', 'Echo', {UserData: {UnplayedItemCount: 2}})
+];
+const ANIME = [show('a1', 'Akira Tales', {UserData: {UnplayedItemCount: 5}})];
+const episode = (SeriesId, season, number, extra) => parseEpisode({
+	Id: `${SeriesId}-${season}-${number}`, SeriesId, Name: `Part ${number}`, ParentIndexNumber: season, IndexNumber: number, Type: 'Episode',
+	RunTimeTicks: 40 * MIN * 10000, ...extra
+});
+const STARTED = {UserData: {PlaybackPositionTicks: 10 * MIN * 10000}};
+const WATCHED = {UserData: {Played: true}};
+
 describe('page keys', () => {
 	test('the colour keys open the pages from everywhere, also from an open filter', () => {
 		const state = inAll();
@@ -251,19 +266,30 @@ describe('page keys', () => {
 		expect(state.page).toBe('movies');
 	});
 
-	test('BLUE and 0 name the page of the full app, and the second press the other one', () => {
-		const state = stateWith();
-		expect(key(state, 'BLUE')).toEqual({type: 'menu', name: 'TV Shows'});
-		expect(key(state, 'BLUE')).toEqual({type: 'menu', name: 'Anime'});
-		expect(key(state, '0')).toEqual({type: 'menu', name: 'Search'});
-		expect(key(state, '0')).toEqual({type: 'menu', name: 'Settings'});
+	test('BLUE opens TV Shows and from there Anime, 0 opens Search and from there the settings', () => {
+		const state = stateWith({shows: SHOWS, anime: ANIME});
+		const seen = ['BLUE', 'BLUE', 'BLUE', '0', 'BLUE', 'CHDN', 'BLUE'].map((name) => {
+			expect(key(state, name)).toBeNull();
+			return state.page;
+		});
+		expect(seen).toEqual(['shows', 'anime', 'shows', 'search', 'shows', 'all', 'anime']);
+		press(state, 'BLUE OK');
+		expect(state).toMatchObject({page: 'title', library: 'shows'});
+		press(state, 'BLUE');
+		expect(state).toMatchObject({page: 'anime', message: ''});
+		expect(press(state, '0 0')).toEqual({type: 'settings'});
+		expect(state.page).toBe('search');
 	});
 
-	test('RETURN takes a waiting page back and does nothing else', () => {
+	test('without an Anime library BLUE stays on TV Shows, and an open Anime page becomes TV Shows', () => {
 		const state = stateWith();
-		press(state, 'BLUE RETURN');
-		expect(state).toMatchObject({asked: '', message: '', page: 'now'});
-		expect(key(state, 'BLUE')).toEqual({type: 'menu', name: 'TV Shows'});
+		press(state, 'BLUE BLUE CHDN');
+		expect(sectionOf(state)).toBe('anime');
+		changeLibrary(state, {shows: SHOWS, anime: null, next: []});
+		expect(state).toMatchObject({page: 'shows', library: 'shows'});
+		expect(focusOf(state).item.id).toBe('s1');
+		press(state, 'BLUE');
+		expect(state.page).toBe('shows');
 	});
 
 	test('LEFT at the edge changes no page', () => {
@@ -320,9 +346,9 @@ describe('movies', () => {
 		press(state, 'UP OK');
 		expect(state.choice.options).toEqual([{value: 'All', count: 5}, {value: 'Action', count: 3}]);
 		press(state, 'DOWN RETURN');
-		expect(state.filter.genre).toBe('All');
+		expect(state.filters.movies.genre).toBe('All');
 		press(state, 'OK DOWN OK');
-		expect(state).toMatchObject({choice: null, filter: {genre: 'Action'}});
+		expect(state).toMatchObject({choice: null, filters: {movies: {genre: 'Action'}}});
 		expect(focusOf(state).item.id).toBe('genre');
 		press(state, 'RIGHT RIGHT OK DOWN DOWN OK');
 		expect(ids(state)).toEqual(['m1']);
@@ -334,7 +360,7 @@ describe('movies', () => {
 		expect(ids(state)).toEqual(['m2', 'm3']);
 		press(state, 'CHDN CHUP');
 		expect(ids(state)).toEqual(['m2', 'm3']);
-		state.filter = {genre: 'Action', sort: 'A to Z', show: 'Watched'};
+		state.filters.movies = {genre: 'Action', sort: 'A to Z', show: 'Watched'};
 		changeLibrary(state, {movies: MOVIES.map((entry) => ({...entry, played: false}))});
 		expect(ids(state)).toEqual([]);
 		expect(focusOf(state).item.id).toBe('genre');
@@ -343,10 +369,10 @@ describe('movies', () => {
 	test('1 takes the next order, and a digit jumps to its letters', () => {
 		const state = inAll({onePoster: false});
 		press(state, '1');
-		expect(state.filter.sort).toBe('Newest');
+		expect(state.filters.movies.sort).toBe('Newest');
 		expect(focusOf(state).item.id).toBe('m2');
 		press(state, '1 1');
-		expect(state.filter.sort).toBe('A to Z');
+		expect(state.filters.movies.sort).toBe('A to Z');
 		press(state, '6');
 		expect(focusOf(state).item.id).toBe('m1');
 		press(state, '4');
@@ -366,7 +392,7 @@ describe('movies', () => {
 		press(state, 'RIGHT RIGHT RIGHT OK');
 		expect(state.page).toBe('collection');
 		press(state, 'RETURN');
-		state.filter = {...state.filter, show: 'Watched'};
+		state.filters.movies = {genre: 'All', sort: 'A to Z', show: 'Watched'};
 		expect(ids(state)).toEqual(['m5', 'm1']);
 		expect(ids(inAll({boxes, onePoster: false}))).toEqual(['m5', 'm1', 'm2', 'm3', 'm4']);
 	});
@@ -377,10 +403,10 @@ describe('movies', () => {
 		press(state, 'CHDN CHDN');
 		expect(rowsOf(state)[0].items.map((item) => [item.id, item.count])).toEqual([['Action', 3], ['Drama', 1]]);
 		press(state, 'RIGHT OK');
-		expect(state).toMatchObject({page: 'all', filter: {genre: 'Drama'}});
+		expect(state).toMatchObject({page: 'all', filters: {movies: {genre: 'Drama'}}});
 		expect(focusOf(state).item.id).toBe('m6');
 		press(state, 'RETURN');
-		expect(state).toMatchObject({page: 'genres', filter: {genre: 'All'}});
+		expect(state).toMatchObject({page: 'genres', filters: {movies: {genre: 'All'}}});
 		expect(focusOf(state).item.id).toBe('Drama');
 	});
 
@@ -594,5 +620,280 @@ describe('leaving', () => {
 			press(state, `${way} ${name}`);
 			expect(state).toMatchObject({page: 'live', choice: null});
 		}
+	});
+});
+
+describe('TV Shows and Anime', () => {
+	const NEXT = [
+		episode('s2', 2, 4, STARTED), episode('m4', 1, 1), episode('s2', 2, 5), episode('a1', 1, 2), episode('s3', 1, 1)
+	];
+	const inShows = (extra) => {
+		const state = stateWith({shows: SHOWS, anime: ANIME, next: NEXT, ...extra});
+		press(state, 'BLUE');
+		return state;
+	};
+	const rowIds = (state) => rowsOf(state).map(({title, items}) => [title, items.map((item) => item.id).join(' ')]);
+
+	test('the overview of each library has its own rows in a fixed order', () => {
+		const state = inShows();
+		expect(rowIds(state)).toEqual([
+			['Next episode', 's2-2-4 s3-1-1'],
+			['More with new episodes', 's1 s4'],
+			['New in the library', 's3 s1 s2 s4'],
+			['Best rated', 's2 s1 s3 s4']
+		]);
+		expect(rowsOf(state)[0].items[0]).toMatchObject({name: 'Castle', sub: 'Season 2, episode 4', pos: 25});
+		press(state, 'BLUE');
+		expect(rowIds(state)).toEqual([['Next episode', 'a1-1-2'], ['New in the library', 'a1'], ['Best rated', 'a1']]);
+		expect(press(state, 'OK')).toEqual({type: 'title', id: 'a1'});
+	});
+
+	test('New and Best rated stop after twelve shows', () => {
+		const many = Array.from({length: 20}, (_, i) => show(`x${i}`, `Show ${i}`));
+		expect(rowsOf(inShows({shows: many, next: []})).map((entry) => entry.items.length)).toEqual([12, 12]);
+	});
+
+	test('CH walks three views, and each library names its own', () => {
+		const state = inShows();
+		expect(viewsOf(state)).toEqual({label: 'View', names: ['Overview', 'All shows', 'Genres'], index: 0});
+		const seen = ['CHDN', 'CHDN', 'CHDN', 'CHUP'].map((name) => {
+			press(state, name);
+			return state.page;
+		});
+		expect(seen).toEqual(['all', 'genres', 'shows', 'genres']);
+		press(state, 'BLUE');
+		expect(viewsOf(state).names).toEqual(['Overview', 'All anime', 'Genres']);
+	});
+
+	test('each library keeps its own filters, letters and genres', () => {
+		const state = inShows();
+		press(state, 'YELLOW CHDN 1 UP OK DOWN OK BLUE CHDN');
+		expect(ids(state)).toEqual(['s1', 's2', 's3', 's4']);
+		expect(focusOf(state)).toMatchObject({row: 1, column: 0});
+		press(state, '3');
+		expect(focusOf(state).item.id).toBe('s3');
+		press(state, 'UP RIGHT RIGHT OK DOWN DOWN OK');
+		expect(ids(state)).toEqual(['s3']);
+		press(state, 'CHDN');
+		expect(rowsOf(state)[0].items.map((item) => [item.id, item.count])).toEqual([['Drama', 3], ['Comedy', 1]]);
+		press(state, 'RIGHT OK RETURN');
+		expect(state.page).toBe('genres');
+		expect(focusOf(state).item.id).toBe('Comedy');
+		press(state, 'RETURN');
+		expect(state.page).toBe('shows');
+		expect(state.filters.movies).toEqual({genre: 'Action', sort: 'Newest', show: 'All'});
+	});
+
+	test('a collection groups two shows of the open library and counts the titles of all', () => {
+		const boxes = [{id: 'b1', title: 'Both', items: ['s1', 's2', 'm1']}, {id: 'b2', title: 'Mixed', items: ['s3', 'm5']}];
+		const state = inShows({boxes});
+		press(state, 'CHDN');
+		expect(ids(state)).toEqual(['b1', 's3', 's4']);
+		expect(rowsOf(state)[1].items[0].count).toBe(3);
+		changeLibrary(state, {onePoster: false});
+		expect(ids(state)).toEqual(['s1', 's2', 's3', 's4']);
+		press(state, 'YELLOW CHUP RIGHT OK');
+		expect(ids(state)).toEqual([]);
+		expect(rowsOf(state)[0].items.map((item) => item.id)).toEqual(['s3', 'm5']);
+	});
+});
+
+describe('the episode to play', () => {
+	const pick = (episodes, nextUp) => pickEpisode(episodes, nextUp).id;
+
+	test('it is Next Up, else the started one, else the first not watched one', () => {
+		const list = [episode('s1', 1, 1, WATCHED), episode('s1', 1, 2), episode('s1', 1, 3, STARTED)];
+		expect(pick(list, 's1-1-2')).toBe('s1-1-2');
+		expect(pick(list)).toBe('s1-1-3');
+		expect(pick(list.slice(0, 2))).toBe('s1-1-2');
+	});
+
+	test('it is the first one of a show that is watched or not started, and never a special', () => {
+		expect(pick([episode('s1', 1, 1), episode('s1', 1, 2)], 's1-1-2')).toBe('s1-1-1');
+		expect(pick([episode('s1', 1, 1, WATCHED), episode('s1', 1, 2, WATCHED)])).toBe('s1-1-1');
+		expect(pick([episode('s1', 1, 1, WATCHED), episode('s1', 1, 2), episode('s1', 0, 1, STARTED)], 's1-0-1')).toBe('s1-1-2');
+		expect(pick([episode('s1', 0, 1)])).toBe('s1-0-1');
+		expect(pickEpisode([])).toBeNull();
+	});
+});
+
+describe('show page', () => {
+	const EPISODES = [
+		episode('s1', 1, 1, WATCHED), episode('s1', 1, 2, WATCHED), episode('s1', 2, 1, WATCHED), episode('s1', 2, 2, STARTED), episode('s1', 2, 3),
+		episode('s1', 0, 1)
+	];
+	const detailsWith = (play, episodes = EPISODES) => ({s1: {
+		cast: [{id: 'p1', name: 'Al'}], similar: ['m1', 's2'], raw: {}, episodes, play: episodes.find(({id}) => id === play)
+	}});
+	const onShow = (extra) => {
+		const state = stateWith({shows: SHOWS, anime: ANIME, details: detailsWith('s1-2-2'), ...extra});
+		press(state, 'BLUE OK');
+		return state;
+	};
+	const openIds = (state) => rowsOf(state).find((entry) => entry.kind === 'episode').items.map((item) => item.id);
+
+	test('it has the buttons, the seasons, the episodes and then what a movie has', () => {
+		const state = onShow({boxes: [{id: 'b1', title: 'Pair', items: ['s1', 'm1']}]});
+		expect(rowsOf(state).map((entry) => entry.title)).toEqual(['', 'Seasons', '', 'Cast', 'Pair collection', 'Similar in your library']);
+		expect(rowsOf(state)[0].items.map((item) => item.title)).toEqual(['Continue season 2, episode 2', 'Mark as watched', 'Add to favourites']);
+		expect(rowsOf(state)[1].items.map((item) => [item.id, item.title, item.count])).toEqual([
+			['season-1', 'Season 1', 2], ['season-2', 'Season 2', 3], ['season-0', 'Specials', 1]
+		]);
+		expect(press(state, 'OK')).toMatchObject({type: 'play', resume: true, movie: {id: 's1-2-2'}});
+	});
+
+	test('one season has no season row and names its episodes', () => {
+		const state = onShow({details: detailsWith('s1-1-1', EPISODES.slice(0, 2))});
+		expect(rowsOf(state).slice(0, 2).map((entry) => entry.title)).toEqual(['', 'Episodes']);
+		expect(focusOf(state).item.title).toBe('Play season 1, episode 1');
+		expect(press(state, 'OK')).toMatchObject({type: 'play', resume: false});
+	});
+
+	test('DOWN comes to the open season, LEFT and RIGHT change the episodes, OK goes to them', () => {
+		const state = onShow();
+		press(state, 'DOWN');
+		expect(focusOf(state).item.id).toBe('season-2');
+		press(state, 'DOWN');
+		expect(focusOf(state).item).toMatchObject({id: 's1-2-2', name: '2. Part 2', sub: '40 min', seen: false});
+		press(state, 'UP');
+		expect(press(state, 'LEFT')).toBeNull();
+		expect(openIds(state)).toEqual(['s1-1-1', 's1-1-2']);
+		press(state, 'OK');
+		expect(focusOf(state).item).toMatchObject({id: 's1-1-1', seen: true});
+		expect(press(state, 'OK')).toMatchObject({type: 'play', resume: false, movie: {id: 's1-1-1'}});
+	});
+
+	test('after the player the season and the episode stay, and the button names the new episode', () => {
+		const state = onShow();
+		press(state, 'DOWN DOWN OK');
+		const episodes = EPISODES.map((entry) => (entry.id === 's1-2-2' ? episode('s1', 2, 2, WATCHED) : entry));
+		changeLibrary(state, {details: detailsWith('s1-2-3', episodes)});
+		expect(focusOf(state).item).toMatchObject({id: 's1-2-2', seen: true});
+		changeLibrary(state, {details: detailsWith('s1-1-1', episodes)});
+		expect(openIds(state)).toEqual(['s1-2-1', 's1-2-2', 's1-2-3']);
+		expect(focusOf(state).item.id).toBe('s1-2-2');
+		expect(rowsOf(state)[0].items[0].title).toBe('Play season 1, episode 1');
+	});
+
+	test('before the episodes are there, Play asks for them again', () => {
+		const state = onShow({details: {}});
+		expect(focusOf(state).item.title).toBe('Play');
+		expect(press(state, 'OK')).toEqual({type: 'title', id: 's1'});
+		expect(state.message).toBe('The episodes are not loaded yet');
+	});
+
+	test('new user data changes the episode, the button and the show', () => {
+		const state = onShow();
+		setUserData(state, 's1-2-2', {PlaybackPositionTicks: 0, Played: true});
+		expect(focusOf(state).item.title).toBe('Play season 2, episode 3');
+		setUserData(state, 's1-2-3', {PlaybackPositionTicks: 20 * MIN * 10000});
+		expect(focusOf(state).item.title).toBe('Continue season 2, episode 3');
+		press(state, 'DOWN DOWN');
+		expect(rowsOf(state)[2].items.map((item) => [item.seen, item.pos])).toEqual([[true, 0], [true, 0], [false, 50]]);
+		setUserData(state, 's1', {UnplayedItemCount: 1});
+		expect(movieById(state, 's1').unplayed).toBe(1);
+	});
+
+	test('a move to another season leaves the other rows as they are', () => {
+		const state = onShow();
+		const before = rowsOf(state);
+		press(state, 'DOWN LEFT');
+		expect(rowsOf(state).map((entry, i) => entry === before[i])).toEqual([true, true, false, true, true]);
+	});
+});
+
+describe('search', () => {
+	const ACTORS = [{id: 'p1', name: 'Zoe Bravo', count: 1}, {id: 'p2', name: 'Bruno Ganz', count: 1}, {id: 'p3', name: 'Brad Pitt', count: 3}];
+	const TITLES = [movie('t1', 'Brave'), movie('t2', 'Live and Let Die'), movie('t3', 'Übel & Gefährlich'), movie('t4', 'Straße 7'), movie('t5', 'The Brave One')];
+	const PROGRAMMES = {
+		c1: [program('Es folgt: Brave', -10, 30), program('Brave', 60, 120), program('Over Brave', -60, -10)],
+		c3: [program('Brave', -10, 100), program('Bravissimo', 500, 560)]
+	};
+	const searching = (typed, extra) => {
+		const state = stateWith({movies: TITLES, shows: SHOWS, anime: ANIME, actors: ACTORS, programs: PROGRAMMES, ...extra});
+		press(state, `0 ${typed}`);
+		return state;
+	};
+	const found = (state) => rowsOf(state).slice(1).map(({title, items}) => [title, items.map((item) => item.id).join(' ')]);
+	const titlesFor = (typed) => rowsOf(searching(typed)).filter((entry) => entry.kind === 'poster').flatMap((entry) => entry.items.map((item) => item.id));
+
+	test('it starts empty on the keys, digits type from everywhere and 1 deletes', () => {
+		const state = searching('1');
+		expect(top(state).text).toBe('');
+		expect(focusOf(state)).toMatchObject({row: 0, column: 0, item: {id: '1'}});
+		expect(press(state, 'DOWN')).toBeNull();
+		expect(focusOf(state).row).toBe(0);
+		press(state, 'RIGHT OK 7');
+		expect(top(state).text).toBe('27');
+		press(state, 'DOWN 2');
+		expect(top(state).text).toBe('272');
+		expect(focusOf(state)).toMatchObject({row: 0, item: {id: '2'}});
+		press(state, 'LEFT OK');
+		expect(top(state).text).toBe('27');
+		press(state, Array.from({length: 30}, () => '9').join(' '));
+		expect(top(state).text).toHaveLength(18);
+	});
+
+	test('the digits match from the start of a word on, over spaces and accents', () => {
+		expect(titlesFor('2 7 2 8 3')).toEqual(['t1', 't5']);
+		expect(titlesFor('7 2 8 3')).toEqual([]);
+		expect(titlesFor('5 4 8')).toEqual(['t2']);
+		expect(titlesFor('2 6 3 5 3 8')).toEqual(['t2']);
+		expect(titlesFor('8 2 3 5 4 3 3')).toEqual(['t3']);
+		expect(titlesFor('7 8 7 2 7 7 3 7')).toEqual(['t4']);
+	});
+
+	test('the rows hold titles, people and programmes, the first word before later ones', () => {
+		const state = searching('2 7 2');
+		expect(found(state)).toEqual([
+			['Movies, shows and anime', 't1 s1 t5'],
+			['People', 'p3 p1'],
+			['TV programmes', 'Brave@-10 Bravissimo@500']
+		]);
+		expect(rowsOf(state)[2].items.map((item) => item.role)).toEqual(['3 titles', '1 title']);
+		expect(rowsOf(state)[3].items.map((item) => [item.when, item.channel.Id])).toEqual([['On now', 'c3'], ['Tomorrow 04:54', 'c3']]);
+	});
+
+	test('each row has its limit', () => {
+		const many = Array.from({length: 30}, (_, i) => i);
+		const state = searching('2 7', {
+			movies: many.map((i) => movie(`x${i}`, `Brave ${i}`)), actors: many.map((i) => ({id: `p${i}`, name: 'Brad', count: 1})),
+			programs: {c1: many.map((i) => program(`Brave ${i}`, i, i + 1))}
+		});
+		expect(rowsOf(state).slice(1).map((entry) => entry.items.length)).toEqual([14, 8, 10]);
+	});
+
+	test('OK opens a title or a person, and RETURN comes back to the same card', () => {
+		const state = searching('2 7 2 DOWN DOWN RIGHT');
+		expect(press(state, 'OK')).toEqual({type: 'person', id: 'p1'});
+		expect(sectionOf(state)).toBe('search');
+		expect(viewsOf(state).names).toEqual([]);
+		press(state, 'CHDN RETURN');
+		expect(state.page).toBe('search');
+		expect(top(state).text).toBe('272');
+		expect(focusOf(state).item.id).toBe('p1');
+		press(state, 'UP UP');
+		expect(focusOf(state).item.id).toBe('1');
+	});
+
+	test('OK watches a running programme and shows a later one in the guide', () => {
+		const state = searching('2 7 2 DOWN DOWN DOWN');
+		expect(press(state, 'OK')).toEqual({type: 'channel', channel: CHANNELS[2], lineup: [CHANNELS[0], CHANNELS[2]]});
+		expect(press(state, 'RIGHT OK')).toBeNull();
+		expect(state.page).toBe('live');
+		expect(selectedChannel(state).Id).toBe('c3');
+		expect(selectedCell(state).program.id).toBe('Bravissimo@500');
+	});
+
+	test('a list or a guide that arrives keeps the focused card', () => {
+		const state = searching('2 7 2 DOWN', {shows: null, anime: null, movies: null});
+		expect(focusOf(state).item.id).toBe('p3');
+		press(state, 'RIGHT');
+		changeLibrary(state, {movies: TITLES, actors: [...ACTORS, {id: 'p4', name: 'Brady', count: 9}]});
+		expect(focusOf(state)).toMatchObject({row: 2, column: 2, item: {id: 'p1'}});
+		press(state, 'DOWN RIGHT');
+		state.now += 101 * MIN;
+		changeGuide(state);
+		expect(focusOf(state)).toMatchObject({column: 1, item: {id: 'Bravissimo@500'}});
 	});
 });

@@ -1,7 +1,8 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
-	PAGES, WINDOW_MS, baseOf, boardOf, cellsOf, clock, columnOf, dayName, eventFocus, focusOf, jumpIndex, jumps, minutesLeft, movieById,
-	noGuide, programAt, rowsOf, selectedCell, selectedChannel, top, viewsOf, windowFrom
+	GRIDS, LETTERS, LIBRARIES, PAGES, WINDOW_MS, baseOf, boardOf, cellsOf, clock, columnOf, dayName, eventFocus, filterOf, focusOf, hasAnime,
+	jumpIndex, jumps, minutesLeft, movieById, noGuide, openSeason, placeOf, programAt, rowsOf, sectionOf, selectedCell, selectedChannel,
+	titlesOf, top, viewsOf, windowFrom
 } from './logic';
 import football from './img/football.jpg';
 import darts from './img/darts.jpg';
@@ -26,8 +27,7 @@ const COLORS = {
 const NEUTRAL = ['26,26,30', '#26262b'];
 const MOVIE_INK = '#1d1d21';
 const PAGE_CAPS = [['RED'], ['GREEN'], ['YELLOW'], ['BLUE'], ['BLUE', 'BLUE'], ['0'], ['0', '0']];
-const SECTIONS = {now: 'Now', live: 'Live TV'};
-const GRIDS = ['all', 'genres', 'collections'];
+const SECTIONS = {now: 'Now', live: 'Live TV', search: 'Search'};
 const MAX_VIEWS = 8;
 const CHANNEL_KEYS = 'CH ▲▼';
 
@@ -38,13 +38,16 @@ const SCRIMS = {
 };
 
 // Fixed sizes, so a position is a calculation and never a measurement.
-const HEIGHT = {poster: 342, cast: 244, action: 124, filter: 112, genre: 242};
-const STEP = {poster: 240, cast: 200};
-const KEEP = {poster: 4, cast: 9};
+const HEIGHT = {poster: 342, cast: 244, action: 124, filter: 112, genre: 242, episode: 318, season: 112, programme: 132, key: 0};
+const STEP = {poster: 240, cast: 200, episode: 400, season: 330, programme: 470};
+const KEEP = {poster: 4, cast: 9, episode: 2, season: 3, programme: 2};
+const EPISODES_DRAWN = 12;
+const EPISODES_TURNED = 4;
 const PER_LINE = 6;
 const HEADING = 64;
 const SHELF_VIEW = 600;
 const GRID_VIEW = 815;
+const SEARCH_VIEW = 630;
 const CHANNEL_ROW = 84;
 const PX_PER_MIN = 6.4;
 const BOARD_BOTTOM = 950;
@@ -101,10 +104,14 @@ const logoUrl = (item) => item && has(item.raw, 'Logo') &&
 	imageUrl(item.id, 'Logo', 'maxWidth=620&maxHeight=128&quality=85', item.raw?.ImageTags?.Logo);
 const channelLogo = (channel) =>
 	has(channel, 'Primary') && imageUrl(channel.Id, 'Primary', 'maxWidth=150&maxHeight=52&quality=90', channel.ImageTags?.Primary);
-const backdropUrl = (item) => {
+const backdropUrl = (item, size = 'maxWidth=1280&quality=70') => {
 	const tags = item.raw?.BackdropImageTags;
-	return !tags || tags.length ? imageUrl(item.id, 'Backdrop', 'maxWidth=1280&quality=70', tags?.[0]) : '';
+	return !tags || tags.length ? imageUrl(item.id, 'Backdrop', size, tags?.[0]) : '';
 };
+const EPISODE_SIZE = 'fillWidth=376&fillHeight=212&quality=75';
+const episodeUrl = ({id, raw, show}) => (has(raw, 'Primary')
+	? imageUrl(id, 'Primary', EPISODE_SIZE, raw?.ImageTags?.Primary)
+	: backdropUrl(show, EPISODE_SIZE));
 
 const duration = (min) => (min > 59 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
 const qualityOf = (width) => {
@@ -116,25 +123,39 @@ const boxFacts = (box, state) => {
 	const inside = box.items.map((item) => movieById(state, item.id || item)).filter(Boolean);
 	return [`${inside.length} titles`, `${inside.filter((movie) => !movie.played).length} not watched`];
 };
-const movieFacts = (movie) => [
+const countOf = (number, one, many) => `${number} ${number === 1 ? one : many}`;
+const movieFacts = (movie, seasons) => [
 	movie.year && String(movie.year),
-	movie.min && duration(movie.min),
+	movie.series ? seasons && countOf(seasons, 'season', 'seasons') : movie.min && duration(movie.min),
 	movie.rating && `★ ${movie.rating.toFixed(1)}`,
 	movie.critics && `Critics ${movie.critics}%`,
 	movie.age,
 	movie.genres.slice(0, 2).join(', '),
 	qualityOf(movie.raw?.Width)
 ];
+const stateOf = (movie) => {
+	if (movie.pos) return minutesLeft(movie);
+	if (movie.unplayed) return countOf(movie.unplayed, 'new episode', 'new episodes');
+	return movie.played ? 'Watched' : '';
+};
+// Specials are no season of their own here.
+const seasonCount = ({episodes = []} = {}) =>
+	episodes.map(({season}) => season).filter((season, i, all) => season && all.indexOf(season) === i).length;
 const DOT = '  ·  ';
 const joined = (facts) => facts.filter(Boolean).join(DOT);
 
+// The title that a card stands for.
+const titleAt = (row, column) => {
+	const item = row?.items[column];
+	if (row?.kind === 'episode') return item?.show;
+	return row?.kind === 'poster' ? item : null;
+};
 // The item the head of a shelf page tells about: the one with the focus, else one that stands for it.
-const heroOf = (state, page, row, item) => {
+const heroOf = (state, page, row, column) => {
 	if (page.type === 'title') return movieById(state, page.id);
-	if (row?.kind === 'poster') return item;
-	if (row?.kind === 'genre') return item.posters[0];
+	if (row?.kind === 'genre') return row.items[column].posters[0];
 	const posters = rowsOf(state).find((entry) => entry.kind === 'poster');
-	return posters?.items[0] || state.movies[0];
+	return titleAt(row, column) || posters?.items[0] || titlesOf(state)[0];
 };
 
 const lengthOf = (min) => (min > 59 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${String(min % 60).padStart(2, '0')} min` : ''}` : `${min} min`);
@@ -165,16 +186,42 @@ const appendPicture = (parent, url, title) => {
 	parent.appendChild(img);
 };
 
+const appendSeen = (card, parent) => {
+	card.setAttribute('data-played', 'true');
+	setText(create(parent, 'fast-seen', 'i'), '✓');
+};
+const appendProgress = (parent, pos) => {
+	if (pos) create(create(parent, 'fast-bar', 'span'), '', 'i').style.width = `${pos}%`;
+};
+
 const CARDS = {
 	poster: (el, item) => {
 		appendPicture(el, posterUrl(item), item.title);
-		if (item.played && !item.pos) setText(create(el, 'fast-seen', 'i'), '✓');
-		if (item.pos) create(create(el, 'fast-bar', 'span'), '', 'i').style.width = `${item.pos}%`;
+		if (item.played && !item.pos) appendSeen(el, el);
+		appendProgress(el, item.pos);
 		if (item.box) {
 			const badge = create(el, 'fast-badge', 'i');
 			badge.setAttribute('data-badge', item.count);
 			setText(badge, String(item.count));
 		}
+	},
+	episode: (el, item) => {
+		const picture = create(el, 'fast-still');
+		appendPicture(picture, episodeUrl(item), '');
+		if (item.seen) appendSeen(el, picture);
+		appendProgress(picture, item.pos);
+		setText(create(el, '', 'b'), item.name);
+		setText(create(el, '', 'small'), item.sub);
+	},
+	season: (el, item) => {
+		setText(create(el, '', 'b'), item.title);
+		setText(create(el, '', 'small'), String(item.count));
+	},
+	programme: (el, item) => {
+		appendPicture(create(el, 'fast-programme-logo'), channelLogo(item.channel), item.channel.Name);
+		const text = create(el);
+		setText(create(text, '', 'b'), item.title);
+		setText(create(text, '', 'small'), joined([item.when, item.channel.Name]));
 	},
 	cast: (el, person) => {
 		const picture = create(el, 'fast-face');
@@ -199,7 +246,7 @@ const CARDS = {
 			img.style.zIndex = 3 - i;
 		});
 		setText(create(el, '', 'b'), item.title);
-		setText(create(el, '', 'small'), `${item.count} ${item.count === 1 ? 'title' : 'titles'}`);
+		setText(create(el, '', 'small'), countOf(item.count, 'title', 'titles'));
 	},
 	action: (el, item) => setText(el, item.title)
 };
@@ -229,12 +276,13 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	const page = create(root, 'fast-layer');
 	const time = create(page, 'fast-clock');
 	const pages = create(page, 'fast-pages');
-	PAGES.forEach((name, i) => {
+	const pageEntries = PAGES.map((name, i) => {
 		const entry = create(pages);
 		entry.setAttribute('data-page', name);
 		const caps = create(entry, 'fast-keys', 'span');
 		PAGE_CAPS[i].forEach((cap) => createCap(caps, cap));
 		setText(create(entry, '', 'span'), name);
+		return entry;
 	});
 	const views = create(page, 'fast-views');
 	const viewsHead = create(views, 'fast-views-head');
@@ -254,6 +302,19 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	const libraryTitle = create(page, 'fast-library-title');
 	const libraryName = create(libraryTitle, '', 'span');
 	const libraryCount = create(libraryTitle, '', 'small');
+
+	const search = create(page);
+	const typed = create(search, 'fast-title fast-typed');
+	typed.setAttribute('data-typed', '');
+	const digits = create(search, 'fast-digits');
+	LETTERS.slice(1).forEach((letters, i) => {
+		const digit = create(digits, '', 'span');
+		digit.setAttribute('data-key', i + 1);
+		setText(create(digit, '', 'b'), String(i + 1));
+		setText(create(digit, '', 'span'), letters || 'Delete');
+	});
+	const note = create(search, 'fast-note');
+	note.setAttribute('data-note', '');
 
 	const board = create(page, 'fast-board');
 	const boardMoved = create(board, 'fast-board-moved');
@@ -398,11 +459,15 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	// ---- left side ----
 
 	const drawSide = (state) => {
-		const section = SECTIONS[state.page] || 'Movies';
-		PAGES.forEach((name, i) => setFlag(pages.children[i], 'data-active', name === section));
+		const section = SECTIONS[sectionOf(state)] || LIBRARIES[state.library].page;
+		PAGES.forEach((name, i) => setFlag(pageEntries[i], 'data-active', name === section));
+		const at = PAGES.indexOf('Anime');
+		if (!hasAnime(state)) pageEntries[at].remove();
+		else if (!pageEntries[at].parentNode) pages.insertBefore(pageEntries[at], pageEntries[at + 1]);
 		const {label, names, index} = viewsOf(state);
 		const first = Math.max(0, Math.min(index - 4, names.length - MAX_VIEWS));
 		const shown = names.slice(first, first + MAX_VIEWS);
+		setShown(views, names.length > 0);
 		setText(viewsLabel, label);
 		setCount(viewList, shown.length, (parent) => create(parent));
 		shown.forEach((name, i) => {
@@ -670,22 +735,40 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		const el = create(null, `fast-row fast-${entry.kind}s`);
 		el.setAttribute('data-row', entry.title);
 		if (entry.title) setText(create(el, 'fast-heading'), entry.title);
-		const line = create(el, 'fast-cards');
-		const cards = entry.items.map((item) => {
-			const card = create(null, 'fast-card');
-			card.setAttribute('data-card', item.id);
-			CARDS[entry.kind](card, item);
-			line.appendChild(card);
-			return card;
-		});
-		return {row: entry, el, line, cards};
+		return {row: entry, el, line: create(el, 'fast-cards'), cards: {}};
+	};
+	const buildCard = (kind, item) => {
+		const card = create(null, 'fast-card');
+		card.setAttribute('data-card', item.id);
+		CARDS[kind](card, item);
+		return card;
+	};
+	// A season can be long, so only the episodes around the focus are in the page. They change a few at a time.
+	const firstCard = ({kind, items}, column) => (kind === 'episode'
+		? Math.max(0, Math.min(items.length - EPISODES_DRAWN, Math.floor((column - KEEP.episode) / EPISODES_TURNED) * EPISODES_TURNED))
+		: 0);
+	const fillCards = (drawn, first) => {
+		if (drawn.first === first) return;
+		drawn.first = first;
+		const {row: {kind, items}, line, cards} = drawn;
+		const end = kind === 'episode' ? Math.min(items.length, first + EPISODES_DRAWN) : items.length;
+		drawn.cards = {};
+		for (let i = first; i < end; i++) {
+			drawn.cards[i] = cards[i] || buildCard(kind, items[i]);
+			delete cards[i];
+		}
+		Object.keys(cards).forEach((i) => line.removeChild(cards[i]));
+		for (let i = first; i < end; i++) {
+			const next = line.children[i - first];
+			if (next !== drawn.cards[i]) line.insertBefore(drawn.cards[i], next || null);
+		}
 	};
 
-	const drawShelf = (state) => {
+	// Draws the rows near the focus and gives the focused card its frame.
+	const drawRows = (state, className, height) => {
 		const current = top(state);
 		const rows = rowsOf(state);
 		const focus = focusOf(state);
-		const grid = GRIDS.includes(current.type);
 		if (drawnPage !== current) {
 			drawnPage = current;
 			rowList.textContent = '';
@@ -705,6 +788,9 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			delete shelfRows[i];
 		});
 		for (let i = Math.max(0, focus.row - reach); near(i); i++) {
+			const {kind, items} = rows[i];
+			// The number keys of the search have their fixed place above the rows.
+			if (kind === 'key') continue;
 			let drawn = shelfRows[i];
 			if (drawn?.row !== rows[i]) {
 				const next = buildRow(rows[i]);
@@ -714,63 +800,135 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			}
 			const place = `${tops[i]}px`;
 			if (drawn.el.style.top !== place) drawn.el.style.top = place;
-			const {kind, items} = rows[i];
+			const column = columnOf(state, i);
+			fillCards(drawn, firstCard(rows[i], column));
 			// A line of a grid fits on the screen and stays where it is.
-			if (items.length > PER_LINE && STEP[kind]) setShift(drawn.line, -Math.max(0, columnOf(state, i) - KEEP[kind]) * STEP[kind], 0);
+			if (STEP[kind] && (kind !== 'poster' || items.length > PER_LINE)) {
+				setShift(drawn.line, (drawn.first - Math.max(0, column - KEEP[kind])) * STEP[kind], 0);
+			}
+			if (kind === 'season') items.forEach(({season}, at) => setFlag(drawn.cards[at], 'data-current', season === openSeason(state, current)));
 		}
 		// The focused row goes to the top, at a row boundary and no further than the end of the list.
-		const last = y - (grid ? GRID_VIEW : SHELF_VIEW);
+		const last = y - height;
 		const limit = last > 0 ? [...tops, y].find((at) => at >= last) : 0;
 		const onFirstLine = current.type === 'all' && focus.row < 2;
 		setShift(rowList, 0, onFirstLine ? 0 : -Math.min(tops[focus.row] || 0, limit));
+		setClass(shelf, className);
 
 		const row = rows[focus.row];
-		const hero = heroOf(state, current, row, focus.item);
-		setClass(shelf, grid ? 'fast-shelf fast-grid' : 'fast-shelf');
-		if (grid) {
-			const {genre} = state.filter;
-			setText(libraryName, current.type === 'all' ? `${genre === 'All' ? 'All' : genre} movies` : current.type === 'genres' ? 'Genres' : 'Collections');
-			setText(libraryCount, current.type === 'all' ? String(current.count) : '');
-		} else {
-			setText(pageTitle, current.title || '');
-			setText(title, hero ? hero.title : current.title || 'Movies');
-			if (hero?.box) {
-				setText(status, '');
-				setText(details, joined(boxFacts(hero, state)));
-			} else {
-				const label = hero ? (hero.pos ? minutesLeft(hero) : hero.played && 'Watched') || '' : '';
-				setText(status, label);
-				setText(details, hero ? (label && DOT) + joined(movieFacts(hero)) : '');
-			}
-			setText(overview, (hero?.box ? hero.raw?.Overview : hero?.overview) || '');
-			showLogo(hero);
+		if (!row) setFocus(empty);
+		else setFocus(row.kind === 'key' ? digits.children[focus.column] : shelfRows[focus.row].cards[focus.column]);
+		return {rows, focus, row};
+	};
+
+	const drawFacts = (state, hero, row, item) => {
+		const current = top(state);
+		setText(pageTitle, current.title || '');
+		setText(title, hero ? hero.title : current.title || LIBRARIES[state.library].page);
+		let label = '';
+		let known = [];
+		if (row?.kind === 'episode') {
+			label = placeOf(item);
+			known = [item.title, item.min && duration(item.min)];
+		} else if (hero?.box) known = boxFacts(hero, state);
+		else if (hero) {
+			label = stateOf(hero);
+			known = movieFacts(hero, current.type === 'title' && seasonCount(state.details[hero.id]));
 		}
+		setText(status, label);
+		setText(details, (label && DOT) + joined(known));
+		setText(overview, (row?.kind === 'episode' && item.overview) || (hero?.box ? hero.raw?.Overview : hero?.overview) || '');
+		showLogo(hero);
+	};
+
+	const missingText = (state, list) => {
+		const {word} = LIBRARIES[state.library];
+		return state.failed[list] ? `The ${word} did not load. Trying again.` : `The ${word} are not loaded yet`;
+	};
+
+	const okHint = (state, row, {column, item}) => {
+		const {type} = top(state);
+		if (row.kind === 'programme') return item.start <= state.now ? 'Watch' : 'Show in the guide';
+		if (row.kind === 'filter') return 'Change';
+		if (row.kind === 'episode' && type === 'title') return 'Play';
+		if (row.kind === 'action') return column ? 'Select' : 'Play';
+		return 'Open';
+	};
+
+	const drawShelf = (state) => {
+		const current = top(state);
+		const grid = GRIDS.includes(current.type);
+		const {rows, focus, row} = drawRows(state, grid ? 'fast-shelf fast-grid' : 'fast-shelf', grid ? GRID_VIEW : SHELF_VIEW);
+		const hero = heroOf(state, current, row, focus.column);
+		const {genre, sort} = filterOf(state);
+		if (grid) {
+			const all = `${genre === 'All' ? 'All' : genre} ${LIBRARIES[state.library].word}`;
+			setText(libraryName, current.type === 'all' ? all : current.type === 'genres' ? 'Genres' : 'Collections');
+			setText(libraryCount, current.type === 'all' ? String(current.count) : '');
+		} else drawFacts(state, hero, row, focus.item);
 		want({
 			url: hero ? backdropUrl(hero) : '', color: hero?.tint || NEUTRAL[0], scrim: grid ? 'guide' : 'shelf', hero: grid ? null : hero,
-			near: !grid && row?.kind === 'poster'
-				? [row.items[focus.column + 1], row.items[focus.column - 1], ...[1, -1].map((step) => {
+			near: !grid && titleAt(row, focus.column)
+				? [titleAt(row, focus.column + 1), titleAt(row, focus.column - 1), ...[1, -1].map((step) => {
 					const next = rows[focus.row + step];
-					return next?.kind === 'poster' && next.items[columnOf(state, focus.row + step)];
+					return next && titleAt(next, columnOf(state, focus.row + step));
 				})].filter(Boolean)
 				: []
 		});
-		setFocus(row ? shelfRows[focus.row].cards[focus.column] : empty);
 
-		const noMatch = current.type === 'all' && rows.length === 1;
-		const blank = !state.movies.length ? 'The movies are not loaded yet' : noMatch ? 'Nothing matches these filters' : !rows.length && 'Nothing here yet';
-		const action = () => (focus.column ? 'Select' : 'Play');
+		const list = state.library === 'movies' ? 'movies' : 'shows';
 		const sorted = current.type === 'all';
+		const below = state.stack.length > 1;
+		let blank = '';
+		if (!below && !state[list]) blank = missingText(state, list);
+		else if (sorted && rows.length === 1 && titlesOf(state).length) blank = 'Nothing matches these filters';
+		else if (rows.length === (sorted ? 1 : 0)) blank = 'Nothing here yet';
 		return {
-			blank: blank || '',
+			blank,
 			hints: [
-				row && ['OK', row.kind === 'action' ? action() : row.kind === 'filter' ? 'Change' : 'Open'],
+				row && ['OK', okHint(state, row, focus)],
 				sorted && focus.row === 1 && ['▲', 'Filter'],
-				sorted && ['1', `Sort: ${state.filter.sort}`],
+				sorted && ['1', `Sort: ${sort}`],
 				sorted && ['2–9', 'Letter'],
-				[CHANNEL_KEYS, 'View'],
-				sorted && state.filter.genre !== 'All' && ['RETURN', 'All genres'],
-				state.stack.length > 1 && ['RETURN', 'Back']
+				sectionOf(state) !== 'search' && [CHANNEL_KEYS, 'View'],
+				sorted && genre !== 'All' && ['RETURN', 'All genres'],
+				below && ['RETURN', 'Back']
 			]
+		};
+	};
+
+	// ---- search ----
+
+	let drawnText = null;
+
+	const drawSearch = (state) => {
+		const {text} = top(state);
+		const {rows, focus, row} = drawRows(state, 'fast-shelf fast-found', SEARCH_VIEW);
+		if (drawnText !== text) {
+			drawnText = text;
+			typed.textContent = text ? '' : 'Search';
+			text.split('').forEach((digit) => {
+				const el = create(typed, '', 'span');
+				setText(el, digit);
+				setText(create(el, '', 'small'), LETTERS[digit]);
+			});
+		}
+		want({url: '', color: NEUTRAL[0], scrim: 'plain', hero: null, near: []});
+
+		const found = rows.length > 1;
+		const missing = ['movies', 'shows', 'actors'].filter((list) => !state[list]);
+		const failed = missing.some((list) => state.failed[list]) && 'Jellyfin did not answer. Trying again.';
+		let blank = '';
+		if (!text) blank = 'Press each number once. For “Brave”, press 2 7 2 8 3.\nYou find movies, shows, anime, people and TV programmes.';
+		else if (!found) {
+			blank = missing.length ? failed || 'Searching. Not everything is loaded yet.' : 'Nothing found. Press 1 to delete the last letter.';
+		}
+		setText(note, found && missing.length ? failed || 'Not everything is loaded yet' : '');
+		const typing = ['2–9', 'Type'];
+		const deleting = ['1', 'Delete'];
+		return {
+			blank,
+			hints: row.kind === 'key' ? [typing, deleting, found && ['▼', 'Results']] : [['OK', okHint(state, row, focus)], deleting, typing]
 		};
 	};
 
@@ -788,7 +946,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 				const el = create(choiceList, 'fast-choice');
 				el.setAttribute('data-choice', value);
 				setText(create(el, '', 'span'), value);
-				if (value === state.filter[choice.key]) setText(create(el, '', 'b'), '✓');
+				if (value === filterOf(state)[choice.key]) setText(create(el, '', 'b'), '✓');
 				if (count !== undefined) setText(create(el, '', 'small'), String(count));
 			});
 		}
@@ -830,20 +988,23 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		draw: (state) => {
 			const isLive = state.page === 'live';
 			const isNow = state.page === 'now';
+			const isSearch = state.page === 'search';
 			const isGrid = GRIDS.includes(state.page);
 			if (page.getAttribute('data-fast-page') !== state.page) {
 				page.setAttribute('data-fast-page', state.page);
 				setShown(live, isLive);
 				setShown(board, isNow);
 				setShown(shelf, !isLive && !isNow);
-				setShown(head, !isNow && !isGrid);
+				setShown(head, !isNow && !isGrid && !isSearch);
+				setShown(search, isSearch);
 				setShown(libraryTitle, isGrid);
 				setShown(pageTitle, !isLive);
 				setClass(facts, isLive ? 'fast-facts fast-facts-live' : 'fast-facts');
 				if (isLive) showLogo(null);
 			}
 			setText(time, clock(state.now));
-			const {blank, hints} = isNow ? drawBoard(state) : isLive ? drawLive(state) : drawShelf(state);
+			const drawPage = {now: drawBoard, live: drawLive, search: drawSearch}[state.page] || drawShelf;
+			const {blank, hints} = drawPage(state);
 			drawSide(state);
 			setText(empty, blank || '');
 			setShown(empty, Boolean(blank));

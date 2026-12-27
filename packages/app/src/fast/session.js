@@ -6,7 +6,8 @@ import {isKidsMode} from '../utils/kidsMode';
 import {channelComparator} from '../utils/liveTvGuide';
 import {isSignInPinEnabled, refreshSignInPin, signInPinFor} from '../utils/signInPin';
 import {isAuthRejection, profileUnrestricted} from '../utils/profileAccess';
-import {parseMovie, parseProgram, tintOf} from './logic';
+import {isPlayableEpisode} from '../utils/nextEpisode';
+import {parseEpisode, parseMovie, parseProgram, pickEpisode, tintOf} from './logic';
 
 export const autoLoginOf = (settings) => (settings.alwaysAuthenticate === true
 	? 'disabled'
@@ -90,19 +91,71 @@ export const loadGuide = async (from, to) => {
 };
 
 // People and MediaStreams would make this answer seven times larger and take seconds.
-const MOVIES = {
-	IncludeItemTypes: 'Movie',
+const TITLES = {
 	Recursive: true,
 	Fields: 'Overview,Genres,DateCreated,Width',
 	EnableImageTypes: 'Primary,Backdrop,Logo',
 	ImageTypeLimit: 1,
 	EnableTotalRecordCount: false
 };
+const loadTitles = async (query) => ((await api.getItems({...TITLES, ...query}))?.Items || []).map(parseMovie);
 
-export const loadMovies = async () => ((await api.getItems(MOVIES))?.Items || []).map(parseMovie);
+export const loadMovies = () => loadTitles({IncludeItemTypes: 'Movie'});
 
-export const loadPerson = async (id) =>
-	((await api.getItems({...MOVIES, PersonIds: id, SortBy: 'PremiereDate', SortOrder: 'Descending'}))?.Items || []).map(parseMovie);
+export const loadPerson = (id) => loadTitles({IncludeItemTypes: 'Movie,Series', PersonIds: id, SortBy: 'PremiereDate', SortOrder: 'Descending'});
+
+const RESUME_LIMIT = 50;
+const loadNext = async () => {
+	try {
+		const answers = await Promise.all([api.getResumeItems(RESUME_LIMIT), api.getNextUp()]);
+		return [].concat(...answers.map((answer) => answer?.Items || []))
+			.filter((raw) => raw.Type === 'Episode' && isPlayableEpisode(raw)).map(parseEpisode);
+	} catch (err) {
+		console.warn('[fast] The next episodes did not load:', err);
+		return [];
+	}
+};
+
+export const loadShows = async () => {
+	const libraries = ((await api.getLibraries())?.Items || []).filter((library) => library.CollectionType === 'tvshows');
+	const isAnime = (library) => /anime/i.test(library.Name);
+	const split = libraries.some(isAnime) && !libraries.every(isAnime);
+	const showsIn = async (list) =>
+		[].concat(...await Promise.all(list.map((library) => loadTitles({IncludeItemTypes: 'Series', ParentId: library.Id}))));
+	const [shows, anime, next] = await Promise.all([
+		showsIn(split ? libraries.filter((library) => !isAnime(library)) : libraries),
+		split ? showsIn(libraries.filter(isAnime)) : null,
+		loadNext()
+	]);
+	return {shows, anime, next};
+};
+
+const TITLES_PER_CALL = 50;
+
+// The cast of the whole library is large, so it comes in pieces with a pause before each one.
+export const loadActors = async (pause) => {
+	const actors = {};
+	let items;
+	for (let start = 0; !items || items.length === TITLES_PER_CALL; start += TITLES_PER_CALL) {
+		await pause();
+		items = (await api.getItems({
+			IncludeItemTypes: 'Movie,Series', Recursive: true, Fields: 'People', SortBy: 'SortName', StartIndex: start, Limit: TITLES_PER_CALL,
+			EnableUserData: false, EnableTotalRecordCount: false
+		}))?.Items || [];
+		items.forEach((raw) => {
+			const cast = {};
+			(raw.People || []).filter((person) => person.Type === 'Actor').forEach((person) => {
+				cast[person.Id] = person;
+			});
+			Object.keys(cast).forEach((id) => {
+				const {Name, PrimaryImageTag} = cast[id];
+				actors[id] = actors[id] || {id, name: Name || '', tag: PrimaryImageTag, count: 0};
+				actors[id].count++;
+			});
+		});
+	}
+	return Object.keys(actors).map((id) => actors[id]);
+};
 
 export const loadBoxes = async () => {
 	const boxes = (await api.getItems({IncludeItemTypes: 'BoxSet', Recursive: true, SortBy: 'SortName', Fields: 'Overview', EnableTotalRecordCount: false}))?.Items || [];
@@ -129,4 +182,16 @@ export const loadDetails = async (id) => {
 		similar: (similar?.Items || []).map((item) => item.Id),
 		raw
 	};
+};
+
+export const loadShow = async (id) => {
+	const [details, answer, nextUp] = await Promise.all([
+		loadDetails(id),
+		api.getEpisodes(id),
+		api.getNextUp(1, id).catch(() => null)
+	]);
+	const order = (episode) => episode.season || Infinity;
+	const episodes = (answer?.Items || []).filter(isPlayableEpisode).map(parseEpisode)
+		.sort((a, b) => (order(a) === order(b) ? (a.number || 0) - (b.number || 0) : order(a) - order(b)));
+	return {...details, episodes, play: pickEpisode(episodes, nextUp?.Items?.[0]?.Id)};
 };

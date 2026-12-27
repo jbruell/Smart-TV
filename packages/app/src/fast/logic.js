@@ -1,5 +1,7 @@
 // The state of the fast pages and what each key does to it. No screen and no server here.
 
+import {pickEpisodePlayTarget} from '../utils/episodePlayTarget';
+
 const MIN = 60000;
 const HALF_HOUR = 30 * MIN;
 export const WINDOW_MS = 210 * MIN;
@@ -8,8 +10,12 @@ const EXIT_MS = 3000;
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
 export const PAGES = ['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings'];
 const PAGE_KEYS = {RED: 'now', GREEN: 'live', YELLOW: 'movies', EXIT: 'live', GUIDE: 'live'};
-const VIEWS = ['Overview', 'All movies', 'Genres', 'Collections'];
-const VIEW_PAGES = ['movies', 'all', 'genres', 'collections'];
+export const GRIDS = ['all', 'genres', 'collections'];
+export const LIBRARIES = {
+	movies: {page: 'Movies', word: 'movies'},
+	shows: {page: 'TV Shows', word: 'shows'},
+	anime: {page: 'Anime', word: 'anime'}
+};
 export const FOLLOW = [
 	{v: 'FC Arsenal', sp: 'Football', lg: 'Premier League', k: 'team', p: 3},
 	{v: 'Darts World Championship', sp: 'Darts', lg: 'Darts World Championship', k: 'league', p: 3},
@@ -18,6 +24,7 @@ export const FOLLOW = [
 	{v: 'NFL', sp: 'American football', lg: 'NFL', k: 'league', p: 1}
 ];
 
+const plainText = (text) => (text || '').replace(/\s+/g, ' ').trim();
 const two = (n) => String(n).padStart(2, '0');
 export const clock = (ms) => {
 	const d = new Date(ms);
@@ -101,7 +108,7 @@ export const parseProgram = (raw) => {
 		episode,
 		start: Date.parse(raw.StartDate),
 		end: Date.parse(raw.EndDate),
-		overview: (raw.Overview || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+		overview: plainText(raw.Overview).slice(0, 300),
 		sport,
 		live,
 		// Eurosport never says whether it is live or a replay.
@@ -247,23 +254,53 @@ const progressOf = (data, runtime) => {
 	return {ticks, pos: Math.min(100, pos), played: Boolean(data?.Played)};
 };
 
+const minutesOf = (raw) => Math.floor((raw.RunTimeTicks || 0) / 600000000);
+
+// A movie or a show.
 export const parseMovie = (raw) => ({
 	id: raw.Id,
 	title: raw.Name || '',
+	series: raw.Type === 'Series',
+	unplayed: raw.UserData?.UnplayedItemCount || 0,
 	year: raw.ProductionYear,
-	min: Math.floor((raw.RunTimeTicks || 0) / 600000000),
+	min: minutesOf(raw),
 	rating: raw.CommunityRating || 0,
 	critics: raw.CriticRating || 0,
 	age: raw.OfficialRating || '',
 	genres: genresOf(raw),
 	added: raw.DateCreated || '',
 	...progressOf(raw.UserData, raw.RunTimeTicks),
-	overview: (raw.Overview || '').replace(/\s+/g, ' ').trim(),
+	overview: plainText(raw.Overview),
 	tint: tintOf(raw),
 	raw
 });
 
+export const parseEpisode = (raw) => ({
+	id: raw.Id,
+	showId: raw.SeriesId,
+	title: raw.Name || '',
+	season: raw.ParentIndexNumber ?? 1,
+	number: raw.IndexNumber,
+	min: minutesOf(raw),
+	overview: plainText(raw.Overview),
+	...progressOf(raw.UserData, raw.RunTimeTicks),
+	raw
+});
+
+const isStarted = (episode) => !episode.played && episode.ticks > 0;
+const seasonName = (season) => (season ? `Season ${season}` : 'Specials');
+export const placeOf = ({season, number}) => `${seasonName(season)}${number ? `, episode ${number}` : ''}`;
+
+export const pickEpisode = (episodes, nextUpId) => {
+	const regular = episodes.filter((episode) => episode.season);
+	const list = regular.length ? regular : episodes;
+	const nextUp = list.find((episode) => episode.id === nextUpId);
+	const raw = pickEpisodePlayTarget(list.map((episode) => episode.raw), nextUp?.raw);
+	return list.find((episode) => episode.raw === raw) || null;
+};
+
 const ROW_LIMIT = 18;
+const SHOW_LIMIT = 12;
 const PER_LINE = 6;
 const GENRES_PER_LINE = 4;
 const sortKey = (title) => title.replace(/^(The|A|An) /i, '');
@@ -279,14 +316,15 @@ const indexById = (movies) => movies.reduce((all, movie) => {
 }, {});
 const boxMovies = (box, byId) => box.items.map((item) => byId[item.id || item]).filter(Boolean);
 const boxCard = (box, byId) => ({...box, box: true, count: boxMovies(box, byId).length});
-const boxCards = (boxes, byId) => boxes.map((box) => boxCard(box, byId)).filter((box) => box.count);
+// The collections with a title in this library. They count the titles of all libraries.
+const boxCards = (boxes, byId, all) => boxes.filter((box) => boxMovies(box, byId).length).map((box) => boxCard(box, all));
 const lines = (title, items, kind = 'poster', size = PER_LINE) => {
 	const out = [];
 	for (let i = 0; i < items.length; i += size) out.push({title: i ? '' : title, kind, items: items.slice(i, i + size)});
 	return out;
 };
 
-export const movieRows = (movies, boxes) => {
+export const movieRows = (movies, boxes, every = indexById(movies)) => {
 	if (!movies.length) return [];
 	const byId = indexById(movies);
 	const fresh = movies.filter((m) => !m.played);
@@ -300,7 +338,26 @@ export const movieRows = (movies, boxes) => {
 		{title: 'Next in a collection you started', kind: 'poster', items: next},
 		{title: 'Best rated, not watched', kind: 'poster', items: fresh.slice().sort(byRating).slice(0, ROW_LIMIT)},
 		{title: 'Short evening: under 100 minutes', kind: 'poster', items: fresh.filter((m) => m.min > 50 && m.min < 100).sort(byRating).slice(0, ROW_LIMIT)},
-		{title: 'Collections', kind: 'poster', items: boxCards(boxes, byId)}
+		{title: 'Collections', kind: 'poster', items: boxCards(boxes, byId, every)}
+	].filter((row) => row.items.length);
+};
+
+const showRows = (shows, next) => {
+	const byId = indexById(shows);
+	const shown = {};
+	const episodes = next.filter(({showId}) => {
+		if (!byId[showId] || shown[showId]) return false;
+		shown[showId] = true;
+		return true;
+	});
+	return [
+		{title: 'Next episode', kind: 'episode', items: episodes.map((episode) => {
+			const parent = byId[episode.showId];
+			return {...episode, show: parent, name: parent.title, sub: placeOf(episode)};
+		})},
+		{title: 'More with new episodes', kind: 'poster', items: shows.filter(({id, unplayed, played}) => unplayed && !played && !shown[id])},
+		{title: 'New in the library', kind: 'poster', items: shows.slice().sort(byAdded).slice(0, SHOW_LIMIT)},
+		{title: 'Best rated', kind: 'poster', items: shows.slice().sort(byRating).slice(0, SHOW_LIMIT)}
 	].filter((row) => row.items.length);
 };
 
@@ -316,16 +373,25 @@ const genreRows = (movies) => lines('', genreCounts(movies).map(({value, count})
 	id: value, title: value, count, posters: movies.filter((movie) => movie.genres.includes(value)).sort(byRating).slice(0, 2)
 })), 'genre', GENRES_PER_LINE);
 
+export const titlesOf = (state) => state[state.library] || [];
+export const filterOf = (state) => state.filters[state.library];
+const setFilter = (state, changes) => {
+	state.filters = {...state.filters, [state.library]: {...filterOf(state), ...changes}};
+};
+const everyTitle = (state) => [...(state.movies || []), ...(state.shows || []), ...(state.anime || [])];
+// Until the libraries are known there can be one with anime.
+export const hasAnime = (state) => Boolean(state.anime || !state.shows);
+
 // The filtered titles as posters. A collection stands for two or more of its titles.
 const allRows = (state, page) => {
-	const {genre, sort, show: seen} = state.filter;
-	const found = state.movies
+	const {genre, sort, show: seen} = filterOf(state);
+	const found = titlesOf(state)
 		.filter((m) => (genre === 'All' || m.genres.includes(genre)) && (seen === 'All' || m.played === (seen === 'Watched')))
 		.sort(SORTS[sort]);
 	page.count = found.length;
 	let cards = found;
 	if (state.onePoster) {
-		const all = indexById(state.movies);
+		const all = indexById(everyTitle(state));
 		const matching = indexById(found);
 		const grouped = {};
 		state.boxes.forEach((box) => {
@@ -349,48 +415,165 @@ const allRows = (state, page) => {
 export const minutesLeft = (movie) => `${Math.round(movie.min * (100 - movie.pos) / 100)} min left`;
 export const isFavourite = (movie) => Boolean(movie.raw?.UserData?.IsFavorite);
 
-const titleRows = (state, movie) => {
+export const openSeason = (state, page) => {
+	const {episodes = [], play} = state.details[page.id] || {};
+	return episodes.some((episode) => episode.season === page.season) ? page.season : (play || episodes[0])?.season;
+};
+
+const playActions = (movie, play) => {
+	const action = (id, title) => [{id, title}];
+	if (movie.series) {
+		if (!play) return action('restart', 'Play');
+		const place = placeOf(play).toLowerCase();
+		return isStarted(play) ? action('continue', `Continue ${place}`) : action('restart', `Play ${place}`);
+	}
+	return movie.pos > 0
+		? [...action('continue', `Continue, ${minutesLeft(movie)}`), ...action('restart', 'Play from the beginning')]
+		: action('restart', 'Play');
+};
+
+const episodeRows = (state, page, movie) => {
+	const {episodes = [], play} = state.details[movie.id] || {};
+	const current = openSeason(state, page);
+	const inSeason = (season) => episodes.filter((episode) => episode.season === season);
+	const seasons = episodes.map((episode) => episode.season).filter((season, i, all) => all.indexOf(season) === i)
+		.sort((a, b) => (a || Infinity) - (b || Infinity));
+	const shown = inSeason(current);
+	return [
+		{title: 'Seasons', kind: 'season', start: seasons.indexOf(current), items: seasons.length > 1 ? seasons.map((season) => ({
+			id: `season-${season}`, title: seasonName(season), season, count: inSeason(season).length
+		})) : []},
+		{title: seasons.length > 1 ? '' : 'Episodes', kind: 'episode', start: Math.max(0, shown.findIndex((episode) => episode.id === play?.id)),
+			items: shown.map((episode) => ({
+				...episode, show: movie, name: `${episode.number ? `${episode.number}. ` : ''}${episode.title}`, sub: episode.min ? `${episode.min} min` : '', seen: episode.played
+			}))}
+	];
+};
+
+const titleRows = (state, page) => {
+	const movie = movieById(state, page.id); // eslint-disable-line no-use-before-define
+	if (!movie) return [];
 	const details = state.details[movie.id] || {};
-	const byId = indexById(state.movies);
+	const byId = indexById(everyTitle(state));
 	const box = state.boxes.find((entry) => boxMovies(entry, byId).includes(movie));
 	const inBox = box ? boxMovies(box, byId) : [];
 	const action = (id, title) => ({id, title});
 	return [
 		{title: '', kind: 'action', items: [
-			...(movie.pos > 0
-				? [action('continue', `Continue, ${minutesLeft(movie)}`), action('restart', 'Play from the beginning')]
-				: [action('restart', 'Play')]),
+			...playActions(movie, details.play),
 			action('watched', movie.played ? 'Mark as not watched' : 'Mark as watched'),
 			action('favourite', isFavourite(movie) ? 'Remove favourite' : 'Add to favourites')
 		]},
+		...(movie.series ? episodeRows(state, page, movie) : []),
 		{title: 'Cast', kind: 'cast', items: details.cast || []},
 		{title: box && `${box.title} collection`, kind: 'poster', items: inBox.length > 1 ? inBox : []},
 		{title: 'Similar in your library', kind: 'poster', items: (details.similar || []).map((id) => byId[id]).filter(Boolean)}
 	].filter((row) => row.items.length);
 };
 
+// ---- search ----
+
+export const LETTERS = ['', '', 'abc', 'def', 'ghi', 'jkl', 'mno', 'pqrs', 'tuv', 'wxyz'];
+const MAX_TYPED = 18;
+const KEY_ROW = {title: '', kind: 'key', items: LETTERS.slice(1).map((_, i) => ({id: String(i + 1)}))};
+const KEY_OF = LETTERS.reduce((keys, letters, digit) => {
+	`${digit > 1 ? digit : ''}${letters}`.split('').forEach((char) => {
+		keys[char] = String(digit);
+	});
+	return keys;
+}, {});
+const BETWEEN_WORDS = /[\s!-&(-/:-@[-`{-~\u2010-\u2018\u201a-\u2027]+/;
+
+const typings = new Map();
+// The keys for a text, and where its words start in them.
+const typingOf = (text) => {
+	let typing = typings.get(text);
+	if (!typing) {
+		typing = {keys: '', starts: []};
+		text.toLowerCase().normalize('NFD').replace(/ß/g, 'ss').split(BETWEEN_WORDS).forEach((word) => {
+			const keys = word.split('').map((char) => KEY_OF[char] || '').join('');
+			if (keys) typing.starts.push(typing.keys.length);
+			typing.keys += keys;
+		});
+		typings.set(text, typing);
+	}
+	return typing;
+};
+
+// The first word that fits decides the order, then `compare`.
+const findTyped = (items, text, nameOf, compare) => {
+	const places = [];
+	items.forEach((item) => {
+		// Also without a text, so that the first key does not wait for thousands of names.
+		const {keys, starts} = typingOf(nameOf(item));
+		const at = text ? starts.findIndex((start) => keys.startsWith(text, start)) : -1;
+		if (at >= 0) (places[at] = places[at] || []).push(item);
+	});
+	return [].concat(...places.filter(Boolean).map((found) => (compare ? found.sort(compare) : found)));
+};
+
+const searchRows = (state, {text}) => {
+	const {now, channels, programs} = state;
+	const listOf = (channel) => programs[channel.Id] || [];
+	const had = {};
+	const programmes = findTyped(
+		[].concat(...channels.map(listOf)), text, ({title, league}) => (league ? `${title} ${league}` : title), (a, b) => a.start - b.start
+	).filter(({title, end}) => {
+		if (end <= now || had[title] || /^Es folgt/.test(title)) return false;
+		had[title] = true;
+		return true;
+	});
+	return [
+		KEY_ROW,
+		{title: 'Movies, shows and anime', kind: 'poster', items: findTyped(everyTitle(state), text, ({title}) => title).slice(0, 14)},
+		{title: 'People', kind: 'cast', items: findTyped(state.actors || [], text, ({name}) => name, (a, b) => b.count - a.count).slice(0, 8)
+			.map((person) => ({...person, role: `${person.count} ${person.count === 1 ? 'title' : 'titles'}`}))},
+		{title: 'TV programmes', kind: 'programme', items: programmes.slice(0, 10).map((program) => ({
+			...program,
+			channel: channels.find((channel) => listOf(channel).includes(program)),
+			when: program.start <= now ? 'On now' : `${dayName(program.start, now)} ${clock(program.start)}`
+		}))}
+	].filter((row) => row.items.length);
+};
+
 // ---- state ----
 
 export const top = (state) => state.stack[state.stack.length - 1];
-export const movieById = (state, id) => state.movies.find((movie) => movie.id === id) || state.others[id];
-
-const buildRows = (state, page) => {
-	if (page.type === 'movies') return movieRows(state.movies, state.boxes);
-	if (page.type === 'all') return allRows(state, page);
-	if (page.type === 'genres') return genreRows(state.movies);
-	if (page.type === 'collections') return lines('', boxCards(state.boxes, indexById(state.movies)));
-	if (page.type === 'title') return titleRows(state, movieById(state, page.id));
-	if (page.type === 'person') return lines('In your library', (state.people[page.id] || []).map((movie) => movieById(state, movie.id)));
-	return lines('In the order of release', boxMovies(state.boxes.find((box) => box.id === page.id), indexById(state.movies)));
+export const movieById = (state, id) => everyTitle(state).find((movie) => movie.id === id) || state.others[id];
+// Now, Live TV, Search or the open library, also below a title page.
+export const sectionOf = (state) => {
+	const {type} = state.stack[0];
+	return ['now', 'live', 'search'].includes(type) ? type : state.library;
 };
 
-// The rows of a page stay the same object until the data or the filters change.
+const buildRows = (state, page) => {
+	const every = indexById(everyTitle(state));
+	if (page.type === 'movies') return movieRows(titlesOf(state), state.boxes, every);
+	if (LIBRARIES[page.type]) return showRows(titlesOf(state), state.next);
+	if (page.type === 'search') return searchRows(state, page);
+	if (page.type === 'all') return allRows(state, page);
+	if (page.type === 'genres') return genreRows(titlesOf(state));
+	if (page.type === 'collections') return lines('', boxCards(state.boxes, indexById(titlesOf(state)), every));
+	if (page.type === 'title') return titleRows(state, page);
+	if (page.type === 'person') return lines('In your library', (state.people[page.id] || []).map((movie) => movieById(state, movie.id)).filter(Boolean));
+	return lines('In the order of release', boxMovies(state.boxes.find((box) => box.id === page.id), every));
+};
+
+const sameItem = (a, b) => a === b || (Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((name) => a[name] === b[name]));
+const sameRow = (a, b) => a.title === b.title && a.kind === b.kind && a.items.length === b.items.length &&
+	a.items.every((item, i) => sameItem(item, b.items[i]));
+
+// A row stays the same object until something in it changes, so the screen draws only the new ones.
 export const rowsOf = (state, page = top(state)) => {
-	const {genre, sort, show: seen} = state.filter;
-	const stamp = `${state.version}|${genre}|${sort}|${seen}`;
+	const {genre, sort, show: seen} = filterOf(state);
+	const stamp = [state.version, genre, sort, seen, page.season, page.text].join('|');
 	if (page.stamp !== stamp) {
 		page.stamp = stamp;
-		page.rows = buildRows(state, page);
+		const before = page.rows || [];
+		page.rows = buildRows(state, page).map((row) => {
+			const same = before.find((entry) => sameRow(entry, row));
+			return same ? Object.assign(same, {start: row.start}) : row;
+		});
 	}
 	return page.rows;
 };
@@ -400,7 +583,7 @@ const clamp = (value, count) => Math.max(0, Math.min(count - 1, value));
 const rowKey = (rows, i) => rows[i].title || String(i);
 export const columnOf = (state, i, page = top(state)) => {
 	const rows = rowsOf(state, page);
-	return clamp(page.columns[rowKey(rows, i)] || 0, rows[i].items.length);
+	return clamp(page.columns[rowKey(rows, i)] ?? rows[i].start ?? 0, rows[i].items.length);
 };
 const setColumn = (state, i, column) => {
 	top(state).columns[rowKey(rowsOf(state), i)] = column;
@@ -414,7 +597,8 @@ export const focusOf = (state, page = top(state)) => {
 };
 
 // Changes the library data and leaves the focus of every open page in its row and column.
-// Only a mark is followed: the column it leaves can become "Play from the beginning".
+// Followed to another column are a mark, which can leave its place to "Play from the beginning", an episode, a season
+// and what a search found.
 export const changeLibrary = (state, changes) => {
 	// The overview comes back with RETURN. A row that is still to load stays wanted.
 	const pages = state.stack.includes(state.overview) ? state.stack : [...state.stack, state.overview];
@@ -422,14 +606,21 @@ export const changeLibrary = (state, changes) => {
 		const {row, item} = focusOf(state, page);
 		return {page, name: rowKey(page.rows, row), id: item.id};
 	});
+	// The season stays open when the episode to play is in another one now.
+	state.stack.filter((page) => page.type === 'title').forEach((page) => {
+		page.season = openSeason(state, page);
+	});
 	Object.assign(state, changes);
 	state.version++;
+	if (sectionOf(state) === 'anime' && !hasAnime(state)) goTo(state, 'shows'); // eslint-disable-line no-use-before-define
 	kept.forEach(({page, name, id}) => {
 		const rows = rowsOf(state, page);
 		const row = rows.findIndex((entry, i) => rowKey(rows, i) === name);
 		if (row < 0) return;
 		page.row = row;
-		if (rows[row].kind === 'action' && (id === 'watched' || id === 'favourite')) page.columns[name] = rows[row].items.findIndex((item) => item.id === id);
+		if (page.type !== 'search' && !['season', 'episode'].includes(rows[row].kind) && id !== 'watched' && id !== 'favourite') return;
+		const column = rows[row].items.findIndex((item) => item.id === id);
+		if (column >= 0) page.columns[name] = column;
 	});
 };
 
@@ -466,17 +657,22 @@ export const changeGuide = (state, changes) => {
 	const at = before ? lineupOf(state).findIndex((channel) => channel.Id === before.Id) : -1;
 	live.channel = at >= 0 ? at : clamp(live.channel, lineupOf(state).length);
 	if (noGuide(state)) resetLive(state);
+	if (sectionOf(state) === 'search') changeLibrary(state, {});
 };
 
 export const createState = ({
-	now, channels = [], programs = {}, movies = [], boxes = [], details = {}, closeOnBack, follow = FOLLOW, onePoster = true
+	now, channels = [], programs = {}, movies = null, shows = null, anime = null, next = [], boxes = [], details = {}, actors = null,
+	closeOnBack, follow = FOLLOW, onePoster = true
 }) => {
+	const filter = {genre: 'All', sort: 'A to Z', show: 'All'};
 	const state = {
-		now, channels, programs, movies, boxes, details, follow, onePoster,
+		// `movies`, `shows` and `actors` are null until they are loaded, `anime` also without such a library.
+		now, channels, programs, movies, shows, anime, next, boxes, details, actors, follow, onePoster,
 		// true: RETURN at the top closes the app. false: it never does. Undefined: it asks first.
 		closeOnBack,
-		people: {}, others: {}, version: 0, message: '', exitAskedAt: 0, asked: '', choice: null, sport: '', pick: null,
-		filter: {genre: 'All', sort: 'A to Z', show: 'All'},
+		people: {}, others: {}, version: 0, message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
+		library: 'movies', filters: {movies: filter, shows: filter, anime: filter},
+		failed: {movies: false, shows: false, actors: false},
 		live: {group: 0, channel: 0, zone: 'grid', at: 0, from: 0, jump: 0}
 	};
 	show(state, [{type: 'now'}]);
@@ -485,18 +681,39 @@ export const createState = ({
 };
 
 const RUNTIME_PER_MIN = 600000000;
-export const setUserData = (state, id, data) => {
-	const change = (movie) => {
-		if (movie.id !== id) return movie;
-		const raw = {...movie.raw, UserData: {PlaybackPositionTicks: movie.ticks, Played: movie.played, ...movie.raw?.UserData, ...data}};
-		return {...movie, ...progressOf(raw.UserData, raw.RunTimeTicks || movie.min * RUNTIME_PER_MIN), raw};
+// Takes the new user data by item id and says whether an item here has changed.
+export const changeUserData = (state, data) => {
+	let changed = false;
+	const change = (item) => {
+		if (!data[item.id]) return item;
+		changed = true;
+		const raw = {...item.raw, UserData: {PlaybackPositionTicks: item.ticks, Played: item.played, ...item.raw?.UserData, ...data[item.id]}};
+		return {
+			...item,
+			...progressOf(raw.UserData, raw.RunTimeTicks || item.min * RUNTIME_PER_MIN),
+			...('unplayed' in item ? {unplayed: raw.UserData.UnplayedItemCount || 0} : null),
+			raw
+		};
 	};
-	const {others} = state;
-	changeLibrary(state, {
-		movies: state.movies.map(change),
-		others: others[id] ? {...others, [id]: change(others[id])} : others
-	});
+	const changeAll = (items) => items && items.map(change);
+	const changeEach = (byId, changeOne) => Object.keys(byId).reduce((all, id) => {
+		all[id] = changeOne(byId[id]);
+		return all;
+	}, {});
+	const changes = {
+		movies: changeAll(state.movies), shows: changeAll(state.shows), anime: changeAll(state.anime), next: changeAll(state.next),
+		others: changeEach(state.others, change),
+		details: changeEach(state.details, (details) => {
+			if (!details.play) return details;
+			const episodes = changeAll(details.episodes);
+			const play = change(details.play);
+			return {...details, episodes, play: play.played && !details.play.played ? pickEpisode(episodes) : play};
+		})
+	};
+	if (changed) changeLibrary(state, changes);
+	return changed;
 };
+export const setUserData = (state, id, data) => changeUserData(state, {[id]: data});
 
 export const setPerson = (state, id, movies) => {
 	const others = {...state.others};
@@ -640,45 +857,63 @@ const showInGuide = (state, event) => {
 	showTime(state, cell ? cell.start : event.start, true);
 };
 
+const watchOrShow = (state, event) => {
+	if (event.start <= state.now) return {type: 'channel', channel: event.channel, lineup: state.lineups[0].channels};
+	showInGuide(state, event);
+	return null;
+};
+
 const nowKey = (state, name) => {
 	const {tiles} = boardOf(state);
 	if (!tiles.length) return null;
 	const tile = tiles[eventFocus(state)];
-	if (name === 'OK') {
-		if (tile.event.start <= state.now) return {type: 'channel', channel: tile.event.channel, lineup: state.lineups[0].channels};
-		showInGuide(state, tile.event);
-	} else if (ARROWS.includes(name)) state.pick = nearest(tiles, tile, name).event;
+	if (name === 'OK') return watchOrShow(state, tile.event);
+	if (ARROWS.includes(name)) state.pick = nearest(tiles, tile, name).event;
 	return null;
 };
 
 // ---- shelves ----
 
-const LETTERS = ['', '', 'abc', 'def', 'ghi', 'jkl', 'mno', 'pqrs', 'tuv', 'wxyz'];
 const digitOf = (title) => {
 	const first = sortKey(title).normalize('NFD').charAt(0).toLowerCase();
 	return /\d/.test(first) ? first : String(LETTERS.findIndex((letters) => letters.includes(first)));
 };
 
 const optionsOf = (state, id) => {
-	if (id === 'genre') return [{value: 'All', count: state.movies.length}, ...genreCounts(state.movies)];
+	if (id === 'genre') return [{value: 'All', count: titlesOf(state).length}, ...genreCounts(titlesOf(state))];
 	return (id === 'sort' ? Object.keys(SORTS) : SHOWS).map((value) => ({value}));
 };
 
-// Back to the first poster, or the filter bar when nothing matches.
-const firstPoster = (page) => {
-	page.row = 1;
+// The rows below the first one are new, so their columns are too.
+const startAt = (page, row) => {
+	page.row = row;
 	page.columns = {0: page.columns[0]};
+};
+
+const typeDigit = (page, digit) => {
+	page.text = digit === '1' ? page.text.slice(0, -1) : (page.text + digit).slice(0, MAX_TYPED);
+	startAt(page, 0);
 };
 
 const choose = (state, row, item) => {
 	const page = top(state);
+	if (row.kind === 'key') {
+		typeDigit(page, item.id);
+		return null;
+	}
+	if (row.kind === 'programme') return watchOrShow(state, item);
+	if (row.kind === 'season') {
+		page.row++;
+		return null;
+	}
+	if (row.kind === 'episode' && page.type === 'title') return {type: 'play', movie: item, resume: isStarted(item)};
 	if (row.kind === 'filter') {
 		const options = optionsOf(state, item.id);
-		state.choice = {key: item.id, options, index: options.findIndex((option) => option.value === state.filter[item.id])};
+		state.choice = {key: item.id, options, index: options.findIndex((option) => option.value === filterOf(state)[item.id])};
 		return null;
 	}
 	if (row.kind === 'genre') {
-		state.filter = {...state.filter, genre: item.id};
+		setFilter(state, {genre: item.id});
 		goTo(state, 'all'); // eslint-disable-line no-use-before-define
 		return null;
 	}
@@ -690,20 +925,24 @@ const choose = (state, row, item) => {
 		const movie = movieById(state, page.id);
 		if (item.id === 'watched' || item.id === 'favourite') {
 			const value = item.id === 'watched' ? !movie.played : !isFavourite(movie);
-			setUserData(state, movie.id, item.id === 'watched' ? {Played: value, PlaybackPositionTicks: 0} : {IsFavorite: value});
+			setUserData(state, movie.id, item.id === 'watched' ? {Played: value, PlaybackPositionTicks: 0, UnplayedItemCount: 0} : {IsFavorite: value});
 			state.message = item.id === 'watched'
 				? `Marked as ${value ? '' : 'not '}watched`
 				: value ? 'Added to favourites' : 'Removed from favourites';
 			return {type: item.id, id: movie.id, value};
 		}
-		return {type: 'play', movie, resume: item.id === 'continue'};
+		const playing = movie.series ? state.details[movie.id]?.play : movie;
+		if (playing) return {type: 'play', movie: playing, resume: item.id === 'continue'};
+		state.message = 'The episodes are not loaded yet';
+		return {type: 'title', id: movie.id};
 	}
 	if (item.box) {
 		open(state, {type: 'collection', id: item.id, title: item.title});
 		return null;
 	}
-	open(state, {type: 'title', id: item.id});
-	return {type: 'title', id: item.id};
+	const id = item.showId || item.id;
+	open(state, {type: 'title', id});
+	return {type: 'title', id};
 };
 
 const shelfKey = (state, name) => {
@@ -712,11 +951,12 @@ const shelfKey = (state, name) => {
 	const {row, column, item} = focusOf(state);
 	const library = page.type === 'all';
 	if (/^\d$/.test(name)) {
+		if (page.type === 'search') typeDigit(page, name);
 		if (!library) return null;
 		if (name === '1') {
 			const sorts = Object.keys(SORTS);
-			state.filter = {...state.filter, sort: sorts[(sorts.indexOf(state.filter.sort) + 1) % sorts.length]};
-			if (row) firstPoster(page);
+			setFilter(state, {sort: sorts[(sorts.indexOf(filterOf(state).sort) + 1) % sorts.length]});
+			if (row) startAt(page, 1);
 			return null;
 		}
 		for (let r = 1; r < rows.length; r++) {
@@ -733,40 +973,55 @@ const shelfKey = (state, name) => {
 	// A card used while the rows still load keeps the focus when they arrive.
 	if (name === 'LEFT' || name === 'RIGHT' || name === 'OK') page.row = row;
 	if (name === 'OK') return choose(state, rows[row], item);
-	if (name === 'LEFT' || name === 'RIGHT') setColumn(state, row, clamp(column + (name === 'LEFT' ? -1 : 1), rows[row].items.length));
+	if (name === 'LEFT' || name === 'RIGHT') {
+		const next = clamp(column + (name === 'LEFT' ? -1 : 1), rows[row].items.length);
+		setColumn(state, row, next);
+		if (rows[row].kind === 'season' && next !== column) {
+			delete page.columns[rowKey(rows, row + 1)];
+			page.season = rows[row].items[next].season;
+		}
+	}
 	if (name === 'UP' || name === 'DOWN') {
 		page.row = clamp(row + (name === 'UP' ? -1 : 1), rows.length);
 		// The lines of a grid keep the column.
-		const grid = VIEW_PAGES.indexOf(page.type) > 0;
-		if (grid && page.row !== row && rows[row].kind !== 'filter' && rows[page.row].kind !== 'filter') setColumn(state, page.row, column);
+		if (GRIDS.includes(page.type) && page.row !== row && rows[row].kind !== 'filter' && rows[page.row].kind !== 'filter') setColumn(state, page.row, column);
 	}
 	return null;
 };
 
 // ---- keys ----
 
-const pageOf = (type) => (type === 'now' || type === 'live' ? {type} : {type, row: type === 'all' ? 1 : 0, columns: {}});
+const pageOf = (name) => {
+	if (name === 'now' || name === 'live') return {type: name};
+	return {type: name, row: name === 'all' ? 1 : 0, columns: {}, ...(name === 'search' ? {text: ''} : null)};
+};
 
-const goTo = (state, type) => {
-	const page = pageOf(type);
-	// RETURN from the other views comes back to the overview as it was left.
-	if (type === 'movies') state.overview = page;
+const goTo = (state, name) => {
+	const page = pageOf(name);
+	if (LIBRARIES[name]) {
+		state.library = name;
+		// RETURN from the other views comes back to the overview as it was left.
+		state.overview = page;
+	}
 	state.choice = null;
 	show(state, [page]);
-	if (type === 'live') resetLive(state);
+	if (name === 'live') resetLive(state);
 };
 
 export const viewsOf = (state) => {
 	if (state.page === 'now') {
-		const names = ['All sports', ...boardOf(state).sports];
-		return {label: 'Sport', names, index: Math.max(0, names.indexOf(state.sport))};
+		const {sports} = boardOf(state);
+		return {label: 'Sport', names: ['All sports', ...sports], index: sports.indexOf(state.sport) + 1};
 	}
 	if (state.page === 'live') return {label: 'Bouquet', names: state.lineups.map((group) => group.name), index: state.live.group};
-	return {label: 'View', names: VIEWS, index: VIEW_PAGES.indexOf(state.stack[0].type)};
+	if (sectionOf(state) === 'search') return {label: '', names: [], index: 0};
+	const names = ['Overview', `All ${LIBRARIES[state.library].word}`, 'Genres', ...(state.library === 'movies' ? ['Collections'] : [])];
+	return {label: 'View', names, index: GRIDS.indexOf(state.stack[0].type) + 1};
 };
 
 const turnView = (state, step) => {
 	const {names, index} = viewsOf(state);
+	if (!names.length) return;
 	const next = (index + step + names.length) % names.length;
 	if (state.page === 'now') {
 		state.sport = next ? names[next] : '';
@@ -775,7 +1030,7 @@ const turnView = (state, step) => {
 		state.live.group = next;
 		state.live.channel = 0;
 		resetLive(state);
-	} else goTo(state, VIEW_PAGES[next]);
+	} else goTo(state, next ? GRIDS[next - 1] : state.library);
 };
 
 const topBack = (state) => {
@@ -786,12 +1041,12 @@ const topBack = (state) => {
 };
 
 const back = (state) => {
-	const {type} = top(state);
+	const page = top(state);
 	if (state.choice) state.choice = null;
 	else if (state.stack.length > 1) up(state);
-	else if (type === 'all' && state.filter.genre !== 'All') {
-		const {genre} = state.filter;
-		state.filter = {...state.filter, genre: 'All'};
+	else if (page.type === 'all' && filterOf(state).genre !== 'All') {
+		const {genre} = filterOf(state);
+		setFilter(state, {genre: 'All'});
 		goTo(state, 'genres');
 		const rows = rowsOf(state);
 		const row = rows.findIndex((entry) => entry.items.some((item) => item.id === genre));
@@ -799,7 +1054,7 @@ const back = (state) => {
 			top(state).row = row;
 			setColumn(state, row, rows[row].items.findIndex((item) => item.id === genre));
 		}
-	} else if (VIEW_PAGES.indexOf(type) > 0) show(state, [state.overview || pageOf('movies')]);
+	} else if (GRIDS.includes(page.type)) show(state, [state.overview]);
 	else return topBack(state);
 	return null;
 };
@@ -808,30 +1063,24 @@ const choiceKey = (state, name) => {
 	const {choice} = state;
 	if (name === 'UP' || name === 'DOWN') choice.index = clamp(choice.index + (name === 'UP' ? -1 : 1), choice.options.length);
 	if (name !== 'OK') return;
-	state.filter = {...state.filter, [choice.key]: choice.options[choice.index].value};
+	setFilter(state, {[choice.key]: choice.options[choice.index].value});
 	state.choice = null;
-	firstPoster(top(state));
-	top(state).row = 0;
+	startAt(top(state), 0);
 };
 
-// A page of the full app. The same key again asks for the second one.
-const askFor = (state, name, again) => {
-	const [first, second] = name === 'BLUE' ? ['TV Shows', 'Anime'] : ['Search', 'Settings'];
-	if (again) return {type: 'menu', name: second};
-	state.asked = name;
-	state.message = `Opening ${first}. Press ${name} again for ${second}`;
-	return {type: 'menu', name: first};
+const pageFor = (state, name) => {
+	if (name === '0') return 'search';
+	if (name === 'BLUE') return sectionOf(state) === 'shows' && hasAnime(state) ? 'anime' : 'shows';
+	return PAGE_KEYS[name];
 };
 
 export const key = (state, name) => {
-	const {asked} = state;
-	state.asked = '';
 	state.message = '';
 	if (name !== 'RETURN') state.exitAskedAt = 0;
-	if (name === 'BLUE' || name === '0') return askFor(state, name, asked === name);
-	if (PAGE_KEYS[name]) goTo(state, PAGE_KEYS[name]);
-	// RETURN while a page of the full app waits only takes that back.
-	else if (name === 'RETURN') return asked ? null : back(state);
+	if (name === '0' && sectionOf(state) === 'search') return {type: 'settings'};
+	const page = pageFor(state, name);
+	if (page) goTo(state, page);
+	else if (name === 'RETURN') return back(state);
 	else if (state.choice) choiceKey(state, name);
 	else if (name === 'CHUP' || name === 'CHDN') turnView(state, name === 'CHUP' ? -1 : 1);
 	else if (state.page === 'now') return nowKey(state, name);

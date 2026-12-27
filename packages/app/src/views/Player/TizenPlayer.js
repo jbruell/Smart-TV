@@ -299,6 +299,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// The item that the tracks and the next episode belong to.
 	const loadedItemRef = useRef(null);
 	const switchTurnRef = useRef(0);
+	const subtitleChoiceRef = useRef(0);
 	const reloadPlaybackRef = useRef(null);
 	// re-arms server reporting when playback resumes after a background stop
 	const resumeReportingRef = useRef(null);
@@ -958,12 +959,19 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		return () => generation === loadGenerationRef.current && turn === switchTurnRef.current;
 	}, []);
 
+	// A switched live stream may take as long as a tune to show its first frame.
+	const giveSwitchTime = useCallback(() => {
+		liveRecoveryRef.current?.tuned();
+		liveRecoveryRef.current?.setPaused(isPausedRef.current);
+	}, []);
+
 	const reloadWithSubtitleIndex = useCallback(async (subIndex, isCurrent = sameItemCheck()) => {
 		const currentPositionTicks = Math.floor(avplayGetCurrentTime() * 10000);
 		const result = await playback.changeSubtitleStream(subIndex, isCurrent);
 		if (!isCurrent()) return;
+		giveSwitchTime();
 		await restartFromResult(result, currentPositionTicks, () => !isCurrent());
-	}, [restartFromResult, sameItemCheck]);
+	}, [restartFromResult, sameItemCheck, giveSwitchTime]);
 
 	// ==============================
 	// Initialization
@@ -1288,6 +1296,19 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		await playback.reportStop(positionRef.current);
 	}, [stopTimeUpdatePolling]);
 
+	// AVPlay ignores the audio index outside a transcode, so the picked track is set again once it plays.
+	const keepAudioTrack = useCallback((result) => {
+		if (selectedAudioIndex == null || result.playMethod === playback.PlayMethod.Transcode) return;
+		pendingTracksRef.current = {
+			audioIndex: selectedAudioIndex,
+			audioApplied: false,
+			subApplied: true,
+			audioStreams: result.audioStreams || [],
+			subtitleStreams: result.subtitleStreams || [],
+			deadline: Date.now() + 5000
+		};
+	}, [selectedAudioIndex]);
+
 	const reResolveLiveChannel = useCallback(async (route) => {
 		stopTimeUpdatePolling();
 		cleanupAVPlay();
@@ -1302,12 +1323,15 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			directAllowed,
 			wasDirectPlay: playMethod === playback.PlayMethod.DirectPlay,
 			positionTicks: positionRef.current,
+			audioStreamIndex: selectedAudioIndex ?? undefined,
+			subtitleStreamIndex: burnInSubtitleRef.current ?? undefined,
 			isCurrent: stillCurrent
 		}, route);
 		// Another channel took over while this one was asked for.
 		if (!stillCurrent()) return;
 		if (!await restartFromResult(result, 0)) throw new Error('No playable stream for the channel');
-	}, [item, playMethod, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, directAllowed, restartFromResult, stopTimeUpdatePolling]);
+		keepAudioTrack(result);
+	}, [item, playMethod, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, directAllowed, restartFromResult, stopTimeUpdatePolling, selectedAudioIndex, keepAudioTrack]);
 
 	const {recovery: liveRecovery, reconnecting} = useLiveRecovery({
 		isLiveTV,
@@ -1334,6 +1358,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			loadedItemRef.current = item;
 			setIsLoading(true);
 			setNextEpisode(null);
+			setIsSeeking(false);
+			setSelectedAudioIndex(null);
 			// A video taking over from music opens on its own screen, not the music player's.
 			setIsAudioMode((wasAudio) => wasAudio && (item?.MediaType === 'Audio' || item?.Type === 'Audio'));
 			setError(null);
@@ -1534,12 +1560,14 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				const loadSubtitleAssets = async (action) => {
 					const sub = action?.stream;
 					if (!sub) return;
+					const choice = subtitleChoiceRef.current;
+					const stillWanted = () => stillCurrent() && choice === subtitleChoiceRef.current;
 					if (action.type === 'ass') {
-						await startAssRenderer(sub, stillCurrent);
+						await startAssRenderer(sub, stillWanted);
 					} else if (action.type === 'text') {
 						try {
 							const data = await trackSubtitleFetch(playback.fetchSubtitleData(sub));
-							if (stillCurrent()) setSubtitleTrackEvents(data?.TrackEvents || null);
+							if (stillWanted()) setSubtitleTrackEvents(data?.TrackEvents || null);
 							serverLogger.playback('Subtitle: fetched text track from server', {
 								stream: describeSubtitleStream(sub),
 								trackEvents: data?.TrackEvents?.length ?? 0
@@ -1550,10 +1578,10 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 								stream: describeSubtitleStream(sub),
 								error: err?.message || String(err)
 							});
-							if (stillCurrent()) setSubtitleTrackEvents(null);
+							if (stillWanted()) setSubtitleTrackEvents(null);
 						}
 					} else if (action.type === 'pgs') {
-						await startPgsRenderer(sub, stillCurrent);
+						await startPgsRenderer(sub, stillWanted);
 					}
 				};
 
@@ -2026,7 +2054,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		console.error('[Player] Playback error');
 
 		// A channel past its tune is the live recovery's to bring back.
-		if (liveRecovery?.engaged()) {
+		if (liveRecovery && (liveRecovery.engaged() || hasPlayedRef.current)) {
 			liveRecovery.recover('source-error');
 			return;
 		}
@@ -2111,24 +2139,14 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				// a background stop or the old session's end left stall detection off
 				playback.startHealthMonitoring(handleUnhealthy);
 				healthMonitorRef.current = playback.getHealthMonitor();
-				// AVPlay ignores the audio index outside a transcode, so the picked track is set again once it plays
-				if (selectedAudioIndex != null && result.playMethod !== playback.PlayMethod.Transcode) {
-					pendingTracksRef.current = {
-						audioIndex: selectedAudioIndex,
-						audioApplied: false,
-						subApplied: true,
-						audioStreams: result.audioStreams || [],
-						subtitleStreams: result.subtitleStreams || [],
-						deadline: Date.now() + 5000
-					};
-				}
+				keepAudioTrack(result);
 			}
 			return restarted;
 		} catch (err) {
 			console.error('[Player] Stream reload failed:', err);
 			return superseded() ? null : false;
 		}
-	}, [item, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, selectedAudioIndex, restartFromResult, handleUnhealthy]);
+	}, [item, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, selectedAudioIndex, restartFromResult, handleUnhealthy, keepAudioTrack]);
 
 	// Keep callback refs in sync
 	handleEndedCallbackRef.current = handleEnded;
@@ -2207,7 +2225,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			suppressSeekPrompts();
 			if (!groupSeekTo(Math.floor(seekMs * 10000))) {
 				// Until the seek lands the last poll still has the old spot, so the bar stays on the scrubbed one.
-				const commit = {};
+				const commit = {ms: seekMs};
 				landingScrubRef.current = commit;
 				seekAsViewer(seekMs)
 					.then(() => true, err => {
@@ -2419,6 +2437,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 						? mapJellyfinTrackToTizen(avplayGetTracks(), audioStreams, 'AUDIO', index)
 						: null;
 					if (tizenAudioIndex != null) {
+						giveSwitchTime();
 						avplaySelectTrack('AUDIO', tizenAudioIndex);
 						playback.updateCurrentSession({audioStreamIndex: index});
 						console.log('[Player] Switched audio track natively, jellyfinIndex:', index, 'tizenIndex:', tizenAudioIndex);
@@ -2436,12 +2455,14 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			const result = await playback.changeAudioStream(index, currentPositionTicks, isCurrent);
 			if (result && isCurrent()) {
 				console.log('[Player] Switching audio track via stream reload for', playMethod, '- resuming from', currentPositionTicks);
+				giveSwitchTime();
 				await restartFromResult(result, currentPositionTicks, () => !isCurrent());
 			}
 		} catch (err) {
 			console.error('[Player] Failed to change audio:', err);
+			if (isCurrent()) setSelectedAudioIndex((chosen) => (chosen === index ? selectedAudioIndex : chosen));
 		}
-	}, [item, playMethod, closeModal, restartFromResult, audioStreams, settings, sameItemCheck]);
+	}, [item, playMethod, closeModal, restartFromResult, audioStreams, selectedAudioIndex, settings, sameItemCheck, giveSwitchTime]);
 
 	// Track selection - using data attributes to avoid arrow functions in JSX
 	const handleSelectAudio = useCallback((e) => {
@@ -2449,11 +2470,21 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (!isNaN(index)) applyAudioSelection(index);
 	}, [applyAudioSelection]);
 
-	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true) => {
+	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true, save = true) => {
 		clearSubtitleFetch();
 		// Saved first, because the viewer may leave before the track is there.
-		saveSubtitlePref(item, index, streamList || []);
-		const isCurrent = sameItemCheck();
+		if (save) saveSubtitlePref(item, index, streamList || []);
+		// A reload still counts after a newer choice, but what the old one would draw does not.
+		const sameItem = sameItemCheck();
+		const choice = ++subtitleChoiceRef.current;
+		const isCurrent = () => sameItem() && choice === subtitleChoiceRef.current;
+		// A refused reload keeps the track from before, as a refused audio switch does.
+		const refused = async (err, burnedIn) => {
+			console.error('[Player] Subtitle reload failed:', err);
+			if (!isCurrent()) return;
+			burnInSubtitleRef.current = burnedIn;
+			await applySubtitleSelection(selectedSubtitleIndex, streamList, shouldClose, false); // eslint-disable-line no-use-before-define
+		};
 		if (pgsRendererRef.current) {
 			disposePgsRenderer(pgsRendererRef.current);
 			pgsRendererRef.current = null;
@@ -2475,11 +2506,13 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (subtitleTimeoutRef.current) clearTimeout(subtitleTimeoutRef.current);
 			avplaySetSilentSubtitle(true);
 			if (burnInSubtitleRef.current != null) {
+				const burnedIn = burnInSubtitleRef.current;
 				burnInSubtitleRef.current = null;
 				try {
-					await reloadWithSubtitleIndex(-1, isCurrent);
+					await reloadWithSubtitleIndex(-1, sameItem);
 				} catch (err) {
-					console.error('[Player] Subtitle reload failed:', err);
+					await refused(err, burnedIn);
+					return;
 				}
 				if (!isCurrent()) return;
 			}
@@ -2490,11 +2523,13 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			// leaving a burned in track needs a fresh stream without it, or the
 			// old subtitle stays baked into the video under the new selection
 			if (burnInSubtitleRef.current != null && !(stream && stream.isBurnIn)) {
+				const burnedIn = burnInSubtitleRef.current;
 				burnInSubtitleRef.current = null;
 				try {
-					await reloadWithSubtitleIndex(index, isCurrent);
+					await reloadWithSubtitleIndex(index, sameItem);
 				} catch (err) {
-					console.error('[Player] Subtitle reload failed:', err);
+					await refused(err, burnedIn);
+					return;
 				}
 				if (!isCurrent()) return;
 			}
@@ -2530,12 +2565,13 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				setSubtitleTrackEvents(null);
 				setCurrentSubtitleText(null);
 				if (burnInSubtitleRef.current !== index) {
+					const burnedIn = burnInSubtitleRef.current;
 					try {
-						await reloadWithSubtitleIndex(index, isCurrent);
-						if (!isCurrent()) return;
-						burnInSubtitleRef.current = index;
+						await reloadWithSubtitleIndex(index, sameItem);
+						if (sameItem()) burnInSubtitleRef.current = index;
 					} catch (err) {
-						console.error('[Player] Burn in subtitle reload failed:', err);
+						await refused(err, burnedIn);
+						return;
 					}
 				}
 			} else if (stream && stream.isEmbeddedNative && stream.isImageBased && settings.enablePgsRendering) {
@@ -2588,7 +2624,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (shouldClose) {
 			closeModal();
 		}
-	}, [item, subtitleStreams, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch, sameItemCheck]);
+	}, [item, subtitleStreams, selectedSubtitleIndex, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch, sameItemCheck]);
 
 	const handleSelectSubtitle = useCallback(async (e) => {
 		const index = parseInt(e.currentTarget.dataset.index, 10);
@@ -2710,7 +2746,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		suppressSeekPrompts();
 		if (hold) beginScrub();
 		setIsSeeking(true);
-		const baseMs = pendingSeekMsRef.current != null ? pendingSeekMsRef.current : avplayGetCurrentTime();
+		const baseMs = pendingSeekMsRef.current ?? landingScrubRef.current?.ms ?? avplayGetCurrentTime();
 		const [minMs, maxMs] = seekBoundsMs();
 		const newMs = Math.min(maxMs, Math.max(minMs, baseMs + deltaSeconds * 1000));
 		setSeekPosition(Math.floor(newMs * 10000));
@@ -3173,7 +3209,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// Lists of the fast page over the player
 	// ==============================
 	const channelMessage = channelNotice?.message || null;
-	const busy = Boolean(activeModal || carouselProps || askStillWatching || skipPromptShown || showSkipCredits || showNextEpisode ||
+	// The skip prompt only keeps OK and RETURN, so it does not make the player busy.
+	const prompt = skipPromptShown && !controlsVisible && !activeModal;
+	const busy = Boolean(activeModal || carouselProps || askStillWatching || showSkipCredits || showNextEpisode ||
 		cinemaSkip.shown || isAudioMode || item.MediaType === 'Audio' || background);
 	// The episodes of a season for the fast page, asked for once it wants them.
 	const [browsedId, setBrowsedId] = useState(null);
@@ -3185,7 +3223,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const overRef = useRef(null);
 	overRef.current = {
 		state: {
-			item, isLiveTV, paused: isPaused && !isLoading && !error, error: channelMessage, busy, controls: controlsVisible, lineup: liveLineup,
+			item, isLiveTV, paused: isPaused && !isLoading && !error, error: channelMessage, busy, prompt, controls: controlsVisible, lineup: liveLineup,
 			failed: Boolean(error), loading,
 			audio: loading ? [] : audioStreams, audioIndex: selectedAudioIndex,
 			subtitles: loading ? [] : subtitleStreams, subtitleIndex: selectedSubtitleIndex,
@@ -3198,6 +3236,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		skip: (direction) => scrubBy(heldSeekStep(direction), false),
 		episodes: () => {
 			browsed.selectSeason(seasonIdOf(item));
+			if (episodesFailed) browsed.retry();
 			setBrowsedId(item.Id);
 		},
 		episode: (episode) => {
@@ -3227,7 +3266,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		episode: (episode) => overRef.current.episode(episode)
 	}), [overPlayer]);
 	useEffect(() => overPlayer?.changed(), [
-		overPlayer, item, isPaused, isLoading, loading, channelMessage, busy, controlsVisible, liveLineup, error, audioStreams, selectedAudioIndex,
+		overPlayer, item, isPaused, isLoading, loading, channelMessage, busy, prompt, controlsVisible, liveLineup, error, audioStreams, selectedAudioIndex,
 		subtitleStreams, selectedSubtitleIndex, nextEpisode, isAudioMode, episodes, episodesFailed, settings.seekStep
 	]);
 	useEffect(() => {

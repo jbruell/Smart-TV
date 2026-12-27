@@ -792,6 +792,34 @@ describe('over the player', () => {
 		expect(seen).toHaveLength(8);
 	});
 
+	test('a skip prompt keeps only OK and RETURN, and a list over it takes them', async () => {
+		await beginVideo(tracks);
+		change({prompt: true, paused: true});
+		await press('OK RETURN');
+		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(['OK', 'RETURN']);
+		expect(filmBar()).not.toBeNull();
+		expect($over('.fast-over-pause')).not.toBeNull();
+		await press('RIGHT');
+		expect(player.skip).toHaveBeenCalledWith(1);
+		await press('DOWN');
+		expect(list()).toBe('panel');
+		await press('RETURN');
+		expect(list()).toBeNull();
+		// Only the release of the skip key goes on to the player.
+		expect(seen.slice(4)).toEqual(['up RIGHT']);
+	});
+
+	test('a key in a list sets no timer for a bar that has already gone', async () => {
+		await beginVideo(tracks);
+		await settle(5000);
+		await press('DOWN');
+		const timer = jest.spyOn(window, 'setTimeout');
+		down('DOWN');
+		up('DOWN');
+		expect(timer).not.toHaveBeenCalled();
+		timer.mockRestore();
+	});
+
 	test('a held key opens a list once and then moves in it, and its release stays here', async () => {
 		await beginLive();
 		down('LEFT');

@@ -26,7 +26,8 @@ const mockForget = () => [mockVideo, mockPlayback].forEach((mocked) => Object.ke
 	mocked[name] = null;
 }));
 const mockSettings = {seekStep: 10, unpauseRewind: 0};
-let mockPopups;
+let mockPopups, mockPromptShown;
+const mockGetEpisodes = jest.fn();
 
 jest.mock('react/jsx-dev-runtime', () => {
 	const React = require('react');
@@ -35,7 +36,7 @@ jest.mock('react/jsx-dev-runtime', () => {
 jest.mock('@moonfin/platform-tizen/video', () => mockVideo);
 jest.mock('../../services/playback', () => mockPlayback);
 jest.mock('../../services/jellyfinApi', () => ({
-	api: {getSeasons: () => Promise.resolve({Items: []}), getEpisodes: () => Promise.resolve({Items: [{Id: 'e9'}]})},
+	api: {getLiveTvChannels: () => Promise.resolve({Items: []}), getSeasons: () => Promise.resolve({Items: [{Id: 's1'}]}), getEpisodes: (...args) => mockGetEpisodes(...args)},
 	createApiForServer: () => ({}), getServerUrl: () => 'http://server', getUserId: () => 'u', getApiKey: () => 'key'
 }));
 jest.mock('../../services/connectionPool', () => ({getApiForItem: () => null}));
@@ -58,12 +59,13 @@ jest.mock('./useSegmentPopups', () => ({
 	isSkipPromptFocused: () => false,
 	default: (args) => {
 		mockPopups = args;
-		return {handlePopupKeyDown: () => false, resetPopups: () => {}, checkSegments: () => {}, cancelNextEpisodeCountdown: () => {},
-			suppressSeekPrompts: () => {}, noteViewerActivity: () => {}, noteSeek: () => {}};
+		return {skipPromptShown: mockPromptShown, skipSegment: mockPromptShown ? {type: 'intro', start: 0, remainingSeconds: 9, progress: 1} : null, handlePopupKeyDown: () => false, resetPopups: () => {}, checkSegments: () => {}, cancelNextEpisodeCountdown: () => {},
+			suppressSeekPrompts: () => {}, noteViewerActivity: () => {}, noteSeek: () => {}, handlePlayNextNow: () => args.onPlayNext(args.nextEpisode)};
 	}
 }));
 jest.mock('../../components/TrickplayPreview', () => ({__esModule: true, default: () => null, hasTrickplayPreview: () => true}));
 jest.mock('../../components/LoadingAnimation', () => () => null);
+jest.mock('./SkipSegmentOverlay', () => () => null);
 
 const Player = require('./TizenPlayer').default;
 
@@ -95,6 +97,8 @@ beforeEach(() => {
 	jest.useFakeTimers();
 	jest.spyOn(console, 'log').mockImplementation(() => {});
 	mockForget();
+	mockPromptShown = false;
+	mockGetEpisodes.mockReset().mockResolvedValue({Items: [{Id: 'e9'}]});
 	mockPlayback.getPlaybackInfo.mockResolvedValue(info);
 	overPlayer = {
 		attach: jest.fn((attached) => {
@@ -174,4 +178,136 @@ test('without the fast page a media key shows the old controls', async () => {
 	await open({overPlayer: undefined});
 	await press(MEDIA_FORWARD);
 	expect(oldControls()).not.toBeNull();
+});
+
+const episode = {Id: 'e1', Type: 'Episode', Name: 'One', SeriesId: 's', SeasonId: 's1'};
+const listener = () => mockVideo.avplaySetListener.mock.calls.slice(-1)[0][0];
+const channel = {Id: 'c1', Type: 'TvChannel', Name: 'One'};
+const keyUp = () => act(async () => {
+	window.dispatchEvent(new window.KeyboardEvent('keyup', {keyCode: 39}));
+});
+
+test('next, episodes and episode of the fast page use the queue, the season list and the player hand over', async () => {
+	const onPlayNext = jest.fn();
+	const queued = {...episode, Id: 'e2'};
+	await open({item: episode, videoQueue: [episode, queued], onPlayNext});
+	await act(async () => player.episodes());
+	await settle(100);
+	expect(mockGetEpisodes).toHaveBeenCalledWith('s', 's1');
+	expect(player.state().episodes.map(({Id}) => Id)).toEqual(['e9']);
+	await act(async () => player.next());
+	await settle(100);
+	expect(onPlayNext.mock.calls[0][0]).toBe(queued);
+	await act(async () => player.episode(episode));
+	expect(onPlayNext).toHaveBeenCalledTimes(1);
+	await act(async () => player.episode({Id: 'e9'}));
+	await settle(100);
+	expect(onPlayNext).toHaveBeenLastCalledWith({Id: 'e9'}, {resume: true});
+});
+
+test('a second skip during a landing seek goes on from its target', async () => {
+	await open();
+	mockVideo.avplaySeek.mockReturnValue(new Promise(() => {}));
+	for (let i = 0; i < 2; i++) {
+		await act(async () => player.skip(1));
+		await keyUp();
+		await settle(600);
+	}
+	expect(mockVideo.avplaySeek.mock.calls.slice(-2)).toEqual([[110000], [120000]]);
+});
+
+test('a pending skip does not freeze the time of the next item', async () => {
+	const view = await open();
+	await act(async () => player.skip(1));
+	view.rerender(<Player item={other} onBack={() => {}} overPlayer={overPlayer} />);
+	mockAv.ms = 5000;
+	await settle(6000);
+	expect(overPlayer.moved.mock.calls.slice(-1)[0][0]).toBe(5);
+	mockAv.ms = 100000;
+});
+
+test('a live recovery keeps the chosen audio and the burned in subtitle', async () => {
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams: [{index: 4, isBurnIn: true}]});
+	mockPlayback.changeAudioStream.mockResolvedValue({...info, url: 'http://server/audio2'});
+	mockPlayback.changeSubtitleStream.mockResolvedValue({...info, url: 'http://server/burned'});
+	await open({item: channel});
+	await act(async () => player.subtitle(4));
+	await act(async () => player.audio(2));
+	act(() => listener().oncurrentplaytime(1000));
+	const before = mockPlayback.getPlaybackInfo.mock.calls.length;
+	act(() => listener().onbufferingstart());
+	await settle(9000);
+	expect(mockPlayback.getPlaybackInfo.mock.calls[before][1]).toMatchObject({audioStreamIndex: 2, subtitleStreamIndex: 4});
+});
+
+test('a switched live track gets 30 s for its first frame, and is still recovered after that', async () => {
+	mockPlayback.changeAudioStream.mockResolvedValue({...info, url: 'http://server/audio2'});
+	await open({item: channel});
+	act(() => listener().oncurrentplaytime(1000));
+	await act(async () => player.audio(2));
+	act(() => listener().onbufferingstart());
+	const before = mockPlayback.getPlaybackInfo.mock.calls.length;
+	await settle(29000);
+	expect(mockPlayback.getPlaybackInfo).toHaveBeenCalledTimes(before);
+	await settle(2000);
+	expect(mockPlayback.getPlaybackInfo).toHaveBeenCalledTimes(before + 1);
+});
+
+test('a refused audio switch leaves the track before checked', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	await open();
+	mockPlayback.changeAudioStream.mockRejectedValue(new Error('offline'));
+	await act(async () => player.audio(2));
+	await settle(100);
+	expect(player.state().audioIndex).toBe(1);
+});
+
+test('a refused subtitle switch leaves the burned in track checked, and it can be chosen away again', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams: [{index: 4, isBurnIn: true}]});
+	mockPlayback.changeSubtitleStream.mockResolvedValue({...info, url: 'http://server/burned'});
+	await open();
+	await act(async () => player.subtitle(4));
+	await settle(5000);
+	mockPlayback.changeSubtitleStream.mockRejectedValue(new Error('offline'));
+	for (let i = 0; i < 2; i++) {
+		await act(async () => player.subtitle(-1));
+		await settle(100);
+		expect(player.state().subtitleIndex).toBe(4);
+	}
+	expect(mockPlayback.changeSubtitleStream).toHaveBeenCalledTimes(3);
+});
+
+test('subtitle text that arrives after Off is not shown', async () => {
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams: [{index: 0, isTextBased: true}]});
+	let answer;
+	mockPlayback.fetchSubtitleData.mockReturnValue(new Promise((resolve) => {
+		answer = resolve;
+	}));
+	await open();
+	await act(async () => player.subtitle(0));
+	await act(async () => player.subtitle(-1));
+	await act(async () => answer({TrackEvents: [{StartPositionTicks: 0, EndPositionTicks: 1e12, Text: 'LATE LINE'}]}));
+	await settle(1100);
+	expect(document.body.textContent).not.toContain('LATE LINE');
+});
+
+test('All episodes asks again after a failed list', async () => {
+	mockGetEpisodes.mockRejectedValueOnce(new Error('offline'));
+	// A series of its own, since lists are kept between players.
+	await open({item: {...episode, SeriesId: 'unloaded'}});
+	await act(async () => player.episodes());
+	await settle(100);
+	expect(player.state().episodesFailed).toBe(true);
+	await act(async () => player.episodes());
+	await settle(100);
+	expect(player.state()).toMatchObject({episodesFailed: false, episodes: [{Id: 'e9'}]});
+});
+
+test('a skip prompt does not make the player busy', async () => {
+	mockPromptShown = true;
+	await open();
+	expect(player.state()).toMatchObject({busy: false, prompt: true});
+	act(() => player.controls());
+	expect(player.state().prompt).toBe(false);
 });

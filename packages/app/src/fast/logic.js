@@ -1634,6 +1634,8 @@ const filmKey = (state, name) => {
 export const overKey = (state, name) => {
 	const {over} = state;
 	if (over.busy) return undefined;
+	// The skip prompt of the player takes these two, unless a list lies over it.
+	if (over.prompt && !over.list && (name === 'OK' || name === 'RETURN')) return undefined;
 	state.message = '';
 	if (over.list) return listKey(state, name);
 	if (name === 'RED') return openNow(state);

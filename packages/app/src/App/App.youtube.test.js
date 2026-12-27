@@ -45,7 +45,7 @@ jest.mock('@enact/spotlight/Spottable', () => (type) => {
 });
 jest.mock('@enact/spotlight/SpotlightContainerDecorator', () => (config, type) => type);
 
-jest.mock('../context/AuthContext', () => ({AuthProvider: ({children}) => children, useAuth: () => mockAuth}));
+jest.mock('../context/AuthContext', () => ({AuthProvider: ({children}) => children, takeHouseholdPick: () => false, useAuth: () => mockAuth}));
 jest.mock('../context/SettingsContext', () => ({SettingsProvider: ({children}) => children, useSettings: () => mockSettingsCtx}));
 jest.mock('../context/SeerrContext', () => ({SeerrProvider: ({children}) => children, useSeerr: () => ({})}));
 jest.mock('../context/AchievementsContext', () => ({AchievementsProvider: ({children}) => children, useAchievements: () => ({unlocks: null, clearUnlocks: () => {}, incomingMessages: []})}));
@@ -92,7 +92,7 @@ jest.mock('../services/video', () => ({
 	setupPlatformLifecycle: () => () => {}
 }));
 jest.mock('../services/multiServerManager', () => ({getActiveServer: () => Promise.resolve(null)}));
-jest.mock('../utils/appLifecycle', () => ({activateApp: () => {}, exitApp: () => mockExitApp()}));
+jest.mock('../utils/appLifecycle', () => ({activateApp: () => {}, renewDevMode: () => {}, exitApp: () => mockExitApp()}));
 jest.mock('../utils/setupWizardGate', () => ({shouldRun: () => false, beginRerun: () => {}}));
 jest.mock('../utils/languagePrefSeed', () => ({seedLanguagePreferences: () => {}}));
 jest.mock('../utils/gameLibrary', () => ({isGameLibrary: () => false, refreshGameLibraries: () => {}, resolveGameLibraryId: () => null}));
@@ -100,7 +100,7 @@ jest.mock('../utils/homeReady', () => ({afterHomeReady: () => Promise.resolve()}
 jest.mock('../theme/themeSpec', () => ({buildThemeCssVars: () => ({}), resolveFocusBorderColor: () => '#fff', toRgbTriplet: () => '0, 0, 0'}));
 jest.mock('../theme/themeOverrides', () => ({applyThemeOverrides: () => {}}));
 jest.mock('../theme/overlayColors', () => ({resolveOverlayColor: () => '#000'}));
-jest.mock('../platform', () => ({isTizen: () => false, isWebOS: () => false, getPlatform: () => 'tizen'}));
+jest.mock('../platform', () => ({isLegacyWebOS: () => false, isLegacyTizen: () => false, isVega: () => false, isXbox: () => false, isTizen: () => false, isWebOS: () => false, getPlatform: () => 'tizen'}));
 
 function mockStub (name) {
 	const Stub = () => <div data-testid={name} />;
@@ -134,6 +134,15 @@ jest.mock('../components/ShuffleOverlay', () => mockStub('shuffle'));
 jest.mock('../components/Sidebar', () => mockStub('sidebar'));
 jest.mock('../components/SpottableInput/SpottableInput', () => mockStub('input'));
 jest.mock('../components/SyncPlayDialog', () => mockStub('syncplay'));
+jest.mock('../components/MergedCopyPicker', () => mockStub('copies'));
+jest.mock('../components/WatchPartyDialog', () => mockStub('party'));
+jest.mock('../components/WatchPartyDialog/WatchPartyLayer', () => mockStub('partyLayer'));
+jest.mock('../hooks/useWatchParty', () => () => null);
+jest.mock('../hooks/useWatchPartyRooms', () => ({onOpenWatchParties: () => () => {}, useWatchPartyBackend: () => ({backend: null, available: false}), useWatchTogetherReturn: () => {}}));
+jest.mock('../services/siloWatchParty', () => ({watchParty: {onSessionChanged: () => {}}, isRoomPlaying: () => false}));
+jest.mock('../services/serverShuffle', () => ({extendServerShuffle: () => Promise.resolve(null)}));
+jest.mock('../services/mergedTitleReads', () => ({clearMergedTitleReads: () => {}, findEveryCopy: () => Promise.resolve([])}));
+jest.mock('../services/notificationPrefs', () => ({syncNotificationPrefs: () => Promise.resolve()}));
 jest.mock('../components/TimesUp/TimesUp', () => ({__esModule: true, default: () => <div data-testid="times-up" />}));
 jest.mock('../components/TVKeyboard/TVKeyboard', () => mockStub('keyboard'));
 jest.mock('../components/UpdateNotification', () => mockStub('update'));
@@ -225,7 +234,7 @@ const back = async () => {
 
 const intoPlayer = async () => {
 	mockAuth.api.getItem = (Id) => Promise.resolve({Id, Type: 'Movie'});
-	await act(async () => { await mockApp.ref.current.playItems(['film'], {startIndex: 0}); });
+	await act(async () => { await mockApp.ref.current.playItems(['film'], {isCurrent: () => true, startIndex: 0}); });
 	await flush();
 	expect(screen.getByTestId('player')).toBeTruthy();
 };
@@ -322,7 +331,7 @@ test.each([
 	['Music sent behind', () => mockPlayer.props.onBackground()],
 	['Play from another client', () => {
 		mockAuth.api.getItem = (Id) => Promise.resolve({Id, Type: 'Movie'});
-		return mockApp.ref.current.playItems(['newer'], {startIndex: 0});
+		return mockApp.ref.current.playItems(['newer'], {isCurrent: () => true, startIndex: 0});
 	}]
 ])('%s drops a link that waits for the player', async (name, go) => {
 	const finish = await pendingLink();
@@ -338,7 +347,7 @@ test.each([
 	['a Back that stays in the player', () => key(BACK)],
 	['a Play whose item cannot load', () => {
 		mockAuth.api.getItem = () => Promise.reject(new Error('404'));
-		return mockApp.ref.current.playItems(['gone'], {startIndex: 0});
+		return mockApp.ref.current.playItems(['gone'], {isCurrent: () => true, startIndex: 0});
 	}]
 ])('%s leaves a waiting link to play', async (name, go) => {
 	const finish = await pendingLink();
@@ -353,7 +362,7 @@ test('a Play still loading its item does not replace a newer link', async () => 
 	let loaded;
 	mockAuth.api.getItem = () => new Promise((resolve) => { loaded = resolve; });
 	await mount();
-	act(() => { mockApp.ref.current.playItems(['older'], {startIndex: 0}); });
+	act(() => { mockApp.ref.current.playItems(['older'], {isCurrent: () => true, startIndex: 0}); });
 	await share();
 	await act(async () => loaded({Id: 'older', Type: 'Movie'}));
 	await flush();
@@ -390,7 +399,7 @@ test.each([
 	setSettings(settings);
 	mockAuth.api.getItem = (Id) => Promise.resolve({Id, Type: 'TvChannel'});
 	await mount();
-	await act(async () => { await mockApp.ref.current.playItems(['ch1'], {startIndex: 0}); });
+	await act(async () => { await mockApp.ref.current.playItems(['ch1'], {isCurrent: () => true, startIndex: 0}); });
 	await flush();
 	expect(screen.queryByTestId('player') === null).toBe(refused);
 });

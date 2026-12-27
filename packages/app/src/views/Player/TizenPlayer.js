@@ -2857,8 +2857,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			}
 		} catch (err) {
 			if (!playback.isEndedOnServer(err)) console.error('[Player] Failed to change audio:', err);
- (chosen === index ? playingAudioRef.current : chosen));=>			// A choice that waits keeps its check mark.
-			if (isCurrent() && !switchQueueRef.current.waiting.has('audio')) setSelectedAudioIndex(playingAudioRef.current);=> (chosen === index ? playingAudioRef.current : chosen));
+			// A choice that waits keeps its check mark.
+			if (isCurrent() && !switchQueueRef.current.waiting.has('audio')) setSelectedAudioIndex(playingAudioRef.current);
 		}
 	}, [playMethod, restartFromResult, audioStreams, settings, giveSwitchTime, reloadPositionTicks]);
 

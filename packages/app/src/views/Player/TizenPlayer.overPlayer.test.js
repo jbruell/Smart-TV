@@ -20,7 +20,7 @@ const mockVideo = mockModule({
 	DTS_FAMILY_CODECS: [], PGS_SUBTITLE_CODECS: [], BURN_IN_SUBTITLE_CODECS: []
 }, () => Promise.resolve(true));
 const mockPlayback = mockModule({
-	PlayMethod: {Transcode: 'Transcode', DirectPlay: 'DirectPlay'}, fetchItemChapters: () => Promise.resolve([]), getHealthMonitor: () => null, getCurrentSession: () => null
+	PlayMethod: {Transcode: 'Transcode', DirectPlay: 'DirectPlay'}, fetchItemChapters: () => Promise.resolve([]), getHealthMonitor: () => null, getCurrentSession: () => null, onEndedOnServer: () => () => {}, isEndedOnServer: () => false, siloStreamTokenRenewed: () => false
 }, () => Promise.resolve(null));
 const mockForget = () => [mockVideo, mockPlayback].forEach((mocked) => Object.keys(mocked).forEach((name) => {
 	mocked[name] = null;
@@ -44,7 +44,7 @@ jest.mock('../../services/subtitlePrefs', () => ({saveAudioPref: jest.fn(), save
 jest.mock('../../services/serverLogger', () => ({__esModule: true, default: {playback: () => {}, playbackError: () => {}}}));
 jest.mock('../../services/storage', () => ({getFromStorage: async () => null, saveToStorage: async () => {}}));
 jest.mock('../../services/deviceProfile', () => ({getDeviceCapabilities: async () => ({})}));
-jest.mock('./initialAudio', () => ({resolveSeriesAudio: async () => null}));
+jest.mock('./initialAudio', () => ({resolveSeriesAudio: async () => null, directPlayAudio: async (pick) => pick}));
 jest.mock('./initialSubtitle', () => ({resolveInitialSubtitle: async () => mockStartSubtitle}));
 jest.mock('../../context/SettingsContext', () => ({useSettings: () => ({settings: mockSettings, updateSetting: () => {}})}));
 jest.mock('../../context/SyncPlayContext', () => ({useSyncPlay: () => ({isInGroup: false, lastCommand: null})}));

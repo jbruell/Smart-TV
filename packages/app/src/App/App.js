@@ -235,20 +235,6 @@ const serverOnlyLibrary = (name, source) => ({
 	_serverId: source._serverId
 });
 
- library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
-const findLibrary = (libraries, name) =>
-	libraries.find((library) => library.Name === name) ||
-	// The libraries of several servers carry the server's name.
-	libraries.find((library) => library.Name?.startsWith(`${name} (`)) ||
-	libraries.find((library) => LIBRARY_NAMES[name]?.(library));
-
-=>=> library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
-const findLibrary = (libraries, name) =>
-	libraries.find((library) => library.Name === name) ||
-	// The libraries of several servers carry the server's name.
-	libraries.find((library) => library.Name?.startsWith(`${name} (`)) ||
-	libraries.find((library) => LIBRARY_NAMES[name]?.(library));
-
 // `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. With
 // `overPlayer` the fast page draws its lists over the player. All come from the fast start page. Without them the app
 // starts at its own root and stays.
@@ -1254,6 +1240,8 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 			if (remapped && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.LOGIN &&
 				!isPinGateActive && !isPinChecking && !timesUp && !setupWizardActive) {
 				e.preventDefault();
+				// Home has its own answer to Guide, which would open the guide twice.
+				e.stopImmediatePropagation();
 				if (isExitKey(e)) remoteAppRef.current?.goHome();
 				else if (panelIndex !== PANELS.LIVETV) navigateTo(PANELS.LIVETV);
 				return;

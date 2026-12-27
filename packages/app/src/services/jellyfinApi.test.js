@@ -1,5 +1,7 @@
 import {api, createApiForServer, getUserId, setServer, setServerType, setAuth, reportCapabilities, resolveItemsByProviderIds, resetLibraryIndexForTests} from './jellyfinApi';
+import {setPlexClient} from './plexClient';
 import {platformFetch} from './secureFetch';
+import {createSiloApi, withEverySiloMethod} from './siloApi';
 
 jest.mock('./secureFetch', () => ({platformFetch: jest.fn()}));
 jest.mock('./userDataSync', () => ({}));
@@ -9,6 +11,7 @@ const urlOf = (call) => call[0];
 const empty = () => platformFetch.mockImplementation(() => Promise.resolve({ok: true, status: 200, text: () => Promise.resolve('{"Items":[]}')}));
 
 beforeAll(() => {
+	setPlexClient({createSiloApi, withEverySiloMethod});
 	empty();
 	setServer('http://server');
 	// Signing in reports the session's capabilities, which is a request of its own.

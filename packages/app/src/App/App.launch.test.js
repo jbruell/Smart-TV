@@ -48,7 +48,7 @@ jest.mock('@enact/spotlight/Spottable', () => (type) => {
 });
 jest.mock('@enact/spotlight/SpotlightContainerDecorator', () => (config, type) => type);
 
-jest.mock('../context/AuthContext', () => ({AuthProvider: ({children}) => children, useAuth: () => mockAuth}));
+jest.mock('../context/AuthContext', () => ({AuthProvider: ({children}) => children, takeHouseholdPick: () => false, useAuth: () => mockAuth}));
 jest.mock('../context/SettingsContext', () => ({SettingsProvider: ({children}) => children, useSettings: () => mockSettingsCtx}));
 jest.mock('../context/SeerrContext', () => ({SeerrProvider: ({children}) => children, useSeerr: () => ({})}));
 jest.mock('../context/AchievementsContext', () => ({AchievementsProvider: ({children}) => children, useAchievements: () => ({unlocks: null, clearUnlocks: () => {}, incomingMessages: []})}));
@@ -95,7 +95,7 @@ jest.mock('../services/video', () => ({
 	setupPlatformLifecycle: () => () => {}
 }));
 jest.mock('../services/multiServerManager', () => ({getActiveServer: () => Promise.resolve({serverId: 's1', userId: 'u1'})}));
-jest.mock('../utils/appLifecycle', () => ({activateApp: () => {}, exitApp: () => mockExitApp()}));
+jest.mock('../utils/appLifecycle', () => ({activateApp: () => {}, renewDevMode: () => {}, exitApp: () => mockExitApp()}));
 jest.mock('../utils/setupWizardGate', () => ({shouldRun: () => mockWizard.run, beginRerun: () => {}}));
 jest.mock('../utils/languagePrefSeed', () => ({seedLanguagePreferences: () => {}}));
 jest.mock('../utils/gameLibrary', () => ({isGameLibrary: () => false, refreshGameLibraries: () => {}, resolveGameLibraryId: () => null}));
@@ -108,7 +108,7 @@ jest.mock('@moonfin/platform-tizen/smarthub', () => ({
 	handleDeepLink: () => mockSmartHub.read()
 }));
 jest.mock('@moonfin/platform-tizen/deviceProfile', () => ({detectTizenVersion: () => 4}));
-jest.mock('../platform', () => ({isTizen: () => mockTizen.on, isWebOS: () => false, getPlatform: () => 'tizen'}));
+jest.mock('../platform', () => ({isLegacyWebOS: () => false, isLegacyTizen: () => false, isVega: () => false, isXbox: () => false, isTizen: () => mockTizen.on, isWebOS: () => false, getPlatform: () => 'tizen'}));
 
 function mockStub (name) {
 	const Stub = () => <div data-testid={name} />;
@@ -138,6 +138,15 @@ jest.mock('../components/ShuffleOverlay', () => mockStub('shuffle'));
 jest.mock('../components/Sidebar', () => mockStub('sidebar'));
 jest.mock('../components/SpottableInput/SpottableInput', () => mockStub('input'));
 jest.mock('../components/SyncPlayDialog', () => mockStub('syncplay'));
+jest.mock('../components/MergedCopyPicker', () => mockStub('copies'));
+jest.mock('../components/WatchPartyDialog', () => mockStub('party'));
+jest.mock('../components/WatchPartyDialog/WatchPartyLayer', () => mockStub('partyLayer'));
+jest.mock('../hooks/useWatchParty', () => () => null);
+jest.mock('../hooks/useWatchPartyRooms', () => ({onOpenWatchParties: () => () => {}, useWatchPartyBackend: () => ({backend: null, available: false}), useWatchTogetherReturn: () => {}}));
+jest.mock('../services/siloWatchParty', () => ({watchParty: {onSessionChanged: () => {}}, isRoomPlaying: () => false}));
+jest.mock('../services/serverShuffle', () => ({extendServerShuffle: () => Promise.resolve(null)}));
+jest.mock('../services/mergedTitleReads', () => ({clearMergedTitleReads: () => {}, findEveryCopy: () => Promise.resolve([])}));
+jest.mock('../services/notificationPrefs', () => ({syncNotificationPrefs: () => Promise.resolve()}));
 jest.mock('../components/TimesUp/TimesUp', () => ({__esModule: true, default: () => <div data-testid="times-up" />}));
 jest.mock('../components/TVKeyboard/TVKeyboard', () => mockStub('keyboard'));
 jest.mock('../components/UpdateNotification', () => mockStub('update'));

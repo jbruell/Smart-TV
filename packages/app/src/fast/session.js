@@ -5,7 +5,7 @@ import {getBlockedRatings, loadParentalControls, parentalScopeKey, setParentalSc
 import {isKidsMode} from '../utils/kidsMode';
 import {channelComparator} from '../utils/liveTvGuide';
 import {isSignInPinEnabled, refreshSignInPin, signInPinFor} from '../utils/signInPin';
-import {isAuthRejection, profileUnrestricted} from '../utils/tvHubRoot';
+import {isAuthRejection, profileUnrestricted} from '../utils/profileAccess';
 import {parseMovie, parseProgram, tintOf} from './logic';
 
 export const autoLoginOf = (settings) => (settings.alwaysAuthenticate === true

@@ -2,8 +2,6 @@ import {act, render, screen} from '@testing-library/react';
 
 const mockAuth = {};
 const mockSettingsCtx = {};
-const mockHubData = {rows: [], notice: null, dismissNotice: jest.fn()};
-const mockHub = {props: null, handler: null};
 const mockPlayer = {props: null};
 const mockGates = {pinEnabled: false, timesUp: false};
 const mockExitApp = jest.fn();
@@ -99,10 +97,6 @@ jest.mock('../services/video', () => ({
 	setupPlatformLifecycle: () => () => {}
 }));
 jest.mock('../services/multiServerManager', () => ({getActiveServer: () => Promise.resolve({serverId: 's1', userId: 'u1'})}));
-jest.mock('../services/tvHub', () => ({
-	useTVHubData: () => mockHubData,
-	KickoffNotice: jest.requireActual('../services/tvHub/KickoffNotice').KickoffNotice
-}));
 jest.mock('../utils/appLifecycle', () => ({activateApp: () => {}, exitApp: () => mockExitApp()}));
 jest.mock('../utils/setupWizardGate', () => ({shouldRun: () => mockWizard.run, beginRerun: () => {}}));
 jest.mock('../utils/languagePrefSeed', () => ({seedLanguagePreferences: () => {}}));
@@ -174,23 +168,6 @@ jest.mock('../views/Details', () => ({__esModule: true, default: ({itemId}) => <
 jest.mock('../views/Settings', () => mockStub('settings'));
 jest.mock('../views/Search', () => mockStub('search'));
 jest.mock('../views/Settings/achievements/achievementIcons', () => ({achievementIconPath: () => ''}));
-jest.mock('../views/TVHub', () => {
-	const {useEffect} = require('react');
-	const TVHub = (props) => {
-		mockHub.props = props;
-		const {active, registerKeyHandler} = props;
-		useEffect(() => {
-			if (!active) return undefined;
-			registerKeyHandler((e) => {
-				mockHub.handler(e);
-				return true;
-			});
-			return () => registerKeyHandler(null);
-		}, [active, registerKeyHandler]);
-		return <div data-testid="hub" />;
-	};
-	return {__esModule: true, default: TVHub};
-});
 jest.mock('../views/Player', () => ({
 	__esModule: true,
 	default: (props) => {
@@ -233,11 +210,11 @@ const signIn = (overrides = {}) => Object.assign(mockAuth, {
 	isAuthenticated: true, isLoading: false, logout: jest.fn(), serverUrl: 'http://server', serverName: 'S',
 	api: {getUserConfiguration: () => Promise.resolve({}), getLibraries: () => Promise.resolve({Items: []})}, user: {Id: 'u1', ServerId: 's1', Policy: {}},
 	hasMultipleServers: false, accessToken: 't', connectionState: 'online', revalidateSession: () => {},
-	leaveSession: () => {}, serverType: 'jellyfin', hubShell: false, retryHubShell: () => {}
+	leaveSession: () => {}, serverType: 'jellyfin'
 }, overrides);
 
 const setSettings = (settings) => Object.assign(mockSettingsCtx, {
-	settings: {exitConfirmation: true, hubNotices: true, ...settings},
+	settings: {exitConfirmation: true, ...settings},
 	activeTheme: null, syncOnLogin: () => Promise.resolve(), updateSettings: jest.fn(), loaded: true
 });
 
@@ -259,11 +236,7 @@ const press = async (code) => {
 };
 
 beforeEach(() => {
-	mockHub.props = null;
-	mockHub.handler = jest.fn();
 	mockPlayer.props = null;
-	mockHubData.notice = null;
-	mockHubData.dismissNotice = jest.fn();
 	mockYouTube.props = null;
 	mockYouTube.mounts = 0;
 	mockTimer.dismiss.mockClear();
@@ -279,7 +252,7 @@ beforeEach(() => {
 	mockBrowse.mounts = 0;
 	mockReleasePlayer.mockClear();
 	signIn();
-	setSettings({hubEnabled: false});
+	setSettings({});
 });
 
 const CHANNEL = {Id: 'c1', Name: 'One', Type: 'TvChannel'};
@@ -309,45 +282,71 @@ test('the full app alone opens the tile of the start once, and each later tile',
 	expect(screen.getByTestId('details').dataset.item).toBe('m6');
 });
 
-describe.each([['Home', false], ['the TV hub', true]])('with %s as the root', (name, hubEnabled) => {
-	const root = hubEnabled ? 'hub' : 'browse';
-	beforeEach(() => setSettings({hubEnabled}));
+test('a channel opens in the player, and its end leaves the app without a look at Home', async () => {
+	await mount(TUNE);
+	expect(screen.getByTestId('player').dataset.item).toBe('c1');
+	expect(mockPlayer.props.liveTvChannels).toEqual(LINEUP);
+	expect(onExit).not.toHaveBeenCalled();
+	await act(async () => mockPlayer.props.onEnded());
+	await flush();
+	expect(onExit).toHaveBeenCalledTimes(1);
+	expect(screen.queryByTestId('browse')).toBeNull();
+	expect(screen.queryByTestId('navbar')).toBeNull();
+	expect(mockBrowse.mounts).toBe(0);
+});
 
-	test('a channel opens in the player, and its end leaves the app without a look at the root', async () => {
-		await mount(TUNE);
-		expect(screen.getByTestId('player').dataset.item).toBe('c1');
-		expect(mockPlayer.props.liveTvChannels).toEqual(LINEUP);
-		expect(onExit).not.toHaveBeenCalled();
-		await act(async () => mockPlayer.props.onEnded());
-		await flush();
-		expect(onExit).toHaveBeenCalledTimes(1);
-		expect(screen.queryByTestId(root)).toBeNull();
-		expect(screen.queryByTestId('navbar')).toBeNull();
-		expect(mockBrowse.mounts).toBe(0);
-	});
+test('Home itself shows for "now", and RETURN leaves it without a question', async () => {
+	await mount({type: 'now'});
+	expect(screen.getByTestId('browse')).toBeTruthy();
+	expect(onExit).not.toHaveBeenCalled();
+	await press(BACK);
+	expect(onExit).toHaveBeenCalledTimes(1);
+	expect(screen.queryByTestId('exit-dialog')).toBeNull();
+});
 
-	test('the root itself shows for "now", and RETURN leaves it without a question', async () => {
-		await mount({type: 'now'});
-		expect(screen.getByTestId(root)).toBeTruthy();
-		expect(onExit).not.toHaveBeenCalled();
-		await press(BACK);
-		expect(onExit).toHaveBeenCalledTimes(1);
-		expect(screen.queryByTestId('exit-dialog')).toBeNull();
-	});
+test('EXIT leaves Home too', async () => {
+	await mount({type: 'now'});
+	await press(EXIT);
+	expect(onExit).toHaveBeenCalledTimes(1);
+});
 
-	test('EXIT leaves the root too', async () => {
-		await mount({type: 'now'});
-		await press(EXIT);
-		expect(onExit).toHaveBeenCalledTimes(1);
-	});
+const renderAlone = async () => {
+	view = render(<AppContent />);
+	await flush();
+};
 
-	test('without a launch RETURN stays in the app', async () => {
-		render(<AppContent />);
-		await flush();
-		await press(BACK);
-		expect(screen.getByTestId(root)).toBeTruthy();
-		expect(Boolean(screen.queryByTestId('exit-dialog'))).toBe(!hubEnabled);
-	});
+test('a stored hubEnabled still starts on Home', async () => {
+	setSettings({hubEnabled: true});
+	await renderAlone();
+	expect(screen.getByTestId('browse')).toBeTruthy();
+});
+
+test('without a launch RETURN on Home asks to exit', async () => {
+	await renderAlone();
+	await press(BACK);
+	expect(screen.getByTestId('exit-dialog')).toBeTruthy();
+	expect(mockExitApp).not.toHaveBeenCalled();
+});
+
+test('without confirmation RETURN on Home closes at once', async () => {
+	setSettings({exitConfirmation: false});
+	await renderAlone();
+	await press(BACK);
+	expect(mockExitApp).toHaveBeenCalledTimes(1);
+	expect(screen.queryByTestId('exit-dialog')).toBeNull();
+});
+
+test('EXIT in a panel goes to Home', async () => {
+	mockTizen.on = true;
+	mockSmartHub.tile = {...TILE, id: 'm7'};
+	await renderAlone();
+	await act(async () => { window.dispatchEvent(new window.Event('appcontrol')); });
+	await flush();
+	expect(screen.getByTestId('details')).toBeTruthy();
+	await press(EXIT);
+	expect(screen.queryByTestId('details')).toBeNull();
+	expect(screen.getByTestId('browse')).toBeTruthy();
+	expect(screen.queryByTestId('exit-dialog')).toBeNull();
 });
 
 test('a movie starts where the launch says', async () => {
@@ -460,7 +459,7 @@ test.each([
 	['auto-login is off', {autoLoginBehavior: 'disabled'}],
 	['every start asks for the sign-in', {alwaysAuthenticate: true}]
 ])('a channel from the fast pages does not ask for the sign-in again when %s', async (name, settings) => {
-	setSettings({hubEnabled: false, ...settings});
+	setSettings(settings);
 	signIn({isAuthenticated: false, user: null});
 	mockAuth.switchUser = jest.fn(() => {
 		signIn();

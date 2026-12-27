@@ -1,4 +1,4 @@
-import {Component, useState, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense, useRef} from 'react';
+import {useState, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense, useRef} from 'react';
 import {isKidsMode, blockedPanels, allowedPanel} from '../utils/kidsMode';
 import {
 	PIN_ACCEPTED, isSignInPinEnabled, markPinForgotten, refreshSignInPin, resetForgottenPin, signInPinMessage, takeForgottenPin,
@@ -83,13 +83,7 @@ import Browse from '../views/Browse';
 import {isGameLibrary, refreshGameLibraries, resolveGameLibraryId} from '../utils/gameLibrary';
 import {afterHomeReady} from '../utils/homeReady';
 import {setMusicPlaying} from '../utils/sharedVideoOwner';
-import {
-	channelStartAllowed, createRelaunchFilter, hubIsRoot, MERGE_WINDOW_MS, noteHubFailure, noteHubRendered, profileUnrestricted,
-	readUnrestrictedMark, relaunchAction, saveUnrestrictedMark, youTubeAllowed
-} from '../utils/tvHubRoot';
-import {getBlockedRatings} from '../services/parentalControls';
-import {isBlocked} from '../services/blockedContentGate';
-import {useTVHubData, KickoffNotice} from '../services/tvHub';
+import {channelStartAllowed} from '../utils/profileAccess';
 
 const Details = lazy(() => import('../views/Details'));
 const Library = lazy(() => import('../views/Library'));
@@ -112,7 +106,6 @@ const GameSystem = lazy(() => import('../views/GameSystem'));
 const GameDetails = lazy(() => import('../views/GameDetails'));
 const GamePlayer = lazy(() => import('../views/GamePlayer'));
 const SetupWizard = lazy(() => import('../views/SetupWizard'));
-const TVHub = lazy(() => import('../views/TVHub'));
 
 import '../styles/perf-overrides.less';
 import css from './App.module.less';
@@ -146,32 +139,6 @@ const normalizeSeerrSelection = (item) => {
 
 	return {mediaId, mediaType, libraryId, imdbId, title: item.title || null};
 };
-
-// A render failure of the hub hands the root back to Home for the rest of the session. The flag
-// lives in memory only, so every setting stays as the user set it.
-class HubBoundary extends Component {
-	constructor (props) {
-		super(props);
-		this.state = {failed: false};
-	}
-	static getDerivedStateFromError () {
-		return {failed: true};
-	}
-	componentDidMount () {
-		noteHubRendered();
-	}
-	componentDidCatch (error) {
-		console.error('[TVHub] render failed, falling back to Home:', error);
-		noteHubFailure();
-		this.props.onFail();
-	}
-	render () {
-		return this.state.failed ? null : this.props.children;
-	}
-}
-
-// When the app started, for the relaunch filter's cold start window.
-const COLD_START_AT = Date.now();
 
 const SMART_HUB_MS = 10 * 60000;
 // The app can mount many times in one start.
@@ -216,10 +183,8 @@ const PANELS = {
 	GAME_PLAYER: 20,
 	SEERR_COLLECTION: 21,
 	GAME_SYSTEM: 22,
-	// The TV hub. It is a root and never enters the panel history.
-	HUB: 23,
 	// A shared YouTube link. It never enters the panel history.
-	YOUTUBE: 24
+	YOUTUBE: 23
 };
 
 const LIBRARY_NAMES = {'TV Shows': (library) => library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
@@ -232,7 +197,7 @@ const findLibrary = (libraries, name) =>
 // `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. Both
 // come from the fast start page. Without them the app starts at its own root and stays.
 const AppContent = ({launch, onExit, ...props}) => {
-	const {isAuthenticated, isLoading, logout, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, hubShell, retryHubShell, leaveHubShell, switchUser} = useAuth();
+	const {isAuthenticated, isLoading, logout, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, switchUser} = useAuth();
 	const fromFastPages = Boolean(onExit) && launch?.type !== 'login';
 	const {settings, activeTheme, syncOnLogin, updateSettings, loaded: settingsLoaded} = useSettings();
 	const {streamNotification, dismissStreamNotification, pluginInfo} = useSeerr();
@@ -266,21 +231,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 	}, [settingsLoaded, user?.Id, serverUrl, legacyBlockedRatings, updateSettings]);
 
 	const [panelIndex, setPanelIndex] = useState(PANELS.LOGIN);
-	// The root that Exit, a relaunch and every way home lead to: the TV hub when it is on and has not
-	// failed this session, else Home. Read through the ref where a handler is older than the render.
-	const [hubFailed, setHubFailed] = useState(false);
-	// Exit, a relaunch and a return to the page give the hub a new token, which opens its menu with
-	// the default focus. A plain Back keeps the token, so the hub keeps its focus.
-	const [hubResetToken, setHubResetToken] = useState(0);
-	// The YouTube launch in progress: `live` is the attempt that may still go on, 0 once cancelled.
-	// `hidden` notes that the page hid during it, as it does when YouTube comes to the front.
-	const youTubeRef = useRef({seq: 0, live: 0, hidden: false});
-	const hubRoot = hubIsRoot(settings, hubFailed);
-	const rootPanel = hubRoot ? PANELS.HUB : PANELS.BROWSE;
-	const rootPanelRef = useRef(rootPanel);
-	rootPanelRef.current = rootPanel;
-	const panelIndexRef = useRef(panelIndex);
-	panelIndexRef.current = panelIndex;
 
 	// Banners for badges the user just unlocked, shown in turn so they dont stack. The plugin's
 	// grouping setting decides between one banner for the lot and one each.
@@ -433,8 +383,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 		settings.screensaverEnabled &&
 		isAuthenticated &&
 		panelIndex !== PANELS.LOGIN &&
-		// The hub has its own gallery and idle rules.
-		panelIndex !== PANELS.HUB &&
 		(panelIndex !== PANELS.PLAYER || isPlayerPaused) &&
 		// Emulator input bypasses Spotlight (paused during gameplay), so inactivity never resets.
 		panelIndex !== PANELS.GAME_PLAYER &&
@@ -752,7 +700,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 			setIsResume(false);
 			setIsPlayerPaused(false);
 			setPanelHistory([]);
-			setPanelIndex(rootPanelRef.current);
+			setPanelIndex(PANELS.BROWSE);
 			themeMusic.stopThemeMusicImmediate();
 		}
 	});
@@ -760,8 +708,8 @@ const AppContent = ({launch, onExit, ...props}) => {
 	const timesUpRef = useRef(false);
 	timesUpRef.current = timesUp;
 
-	// Every start of a TV channel asks here, whoever starts it: a home row, search, the guide, a
-	// server play command or a kickoff notice. Kids mode and an open gate refuse it.
+	// Every start of a TV channel asks here, whoever starts it: a home row, search, the guide or a
+	// server play command. Kids mode and an open gate refuse it.
 	const channelGuardRef = useRef(null);
 	channelGuardRef.current = {
 		kidsMode: isKidsMode(settings),
@@ -790,7 +738,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 
 	// Belongs to leaving and nowhere else. Dropping the handlers on any other path costs
 	// the app the listener it is reopened through, and webOS has no other way back in.
-	const relaunchStepsRef = useRef(null);
 	const performAppCleanup = useCallback(() => {
 		cleanupHandlersRef.current?.();
 		cleanupHandlersRef.current = null;
@@ -833,9 +780,8 @@ const AppContent = ({launch, onExit, ...props}) => {
 				setPlayingItem(null);
 				setPanelHistory([]);
 				setPinCheckCount((count) => count + 1);
-				setHubResetToken((token) => token + 1);
 				if (isAuthenticated) {
-					setPanelIndex(rootPanelRef.current);
+					setPanelIndex(PANELS.BROWSE);
 				}
 				recheckAccessRef.current?.();
 			} finally {
@@ -843,7 +789,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 			}
 		};
 
-		relaunchStepsRef.current = handleRelaunch;
 		window.addEventListener('beforeunload', handleBeforeUnload);
 		window.addEventListener('pagehide', handlePageHide);
 
@@ -882,7 +827,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 		if (user.Id !== prevUserIdRef.current) {
 			prevUserIdRef.current = user.Id;
 			setPanelHistory([]);
-			setPanelIndex(rootPanelRef.current);
+			setPanelIndex(PANELS.BROWSE);
 		}
 	}, [user?.Id, isAuthenticated]);
 
@@ -904,31 +849,24 @@ const AppContent = ({launch, onExit, ...props}) => {
 	useEffect(() => {
 		if (!isLoading && !authChecked && !resuming) {
 			setAuthChecked(true);
-			// A cold start with an unreachable server opens the hub's shell instead of sign-in.
-			if (isAuthenticated || hubShell) {
-				setPanelIndex(rootPanelRef.current);
+			if (isAuthenticated) {
+				setPanelIndex(PANELS.BROWSE);
 			}
 		}
-	}, [isLoading, isAuthenticated, authChecked, hubShell, resuming]);
-
-	// Home mounts at its first visit while the hub is the root, so it does not load its rows unseen.
-	const [browseSeen, setBrowseSeen] = useState(false);
-	useEffect(() => {
-		if (panelIndex === PANELS.BROWSE) setBrowseSeen(true);
-	}, [panelIndex]);
+	}, [isLoading, isAuthenticated, authChecked, resuming]);
 
 	const kidsBlockedPanels = useMemo(() => blockedPanels(PANELS), []);
 
 	const showPanel = useCallback((panel) => {
 		setPanelIndex(isKidsMode(settings)
-			? allowedPanel(panel, kidsBlockedPanels, rootPanel)
+			? allowedPanel(panel, kidsBlockedPanels, PANELS.BROWSE)
 			: panel);
-	}, [settings, kidsBlockedPanels, rootPanel]);
+	}, [settings, kidsBlockedPanels]);
 
 	const navigateTo = useCallback((panel, addToHistory = true) => {
 		// A Quick Look drawer open over this panel comes back with it, without starting play again.
 		const drawer = quickLookRef.current;
-		if (addToHistory && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.HUB && panelIndex !== PANELS.YOUTUBE) {
+		if (addToHistory && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.YOUTUBE) {
 			const entry = drawer ? {panel: panelIndex, quickLook: {...drawer, autoPlay: false}} : panelIndex;
 			setPanelHistory(prev => {
 				const newHistory = [...prev, entry];
@@ -955,11 +893,10 @@ const AppContent = ({launch, onExit, ...props}) => {
 			setPanelHistory(prev => prev.slice(0, -1));
 			setPanelIndex(prevPanel.quickLook ? prevPanel.panel : prevPanel);
 			setQuickLook(prevPanel.quickLook || null);
-		} else if (panelIndex !== PANELS.LOGIN && panelIndex !== rootPanel) {
-			// Any panel that is not the root goes to it, Home included while the hub is the root.
-			setPanelIndex(rootPanel);
+		} else if (panelIndex > PANELS.BROWSE) {
+			setPanelIndex(PANELS.BROWSE);
 		}
-	}, [panelHistory, panelIndex, rootPanel]);
+	}, [panelHistory, panelIndex]);
 
 	const quickLookShown = Boolean(quickLook) && quickLook.panel === panelIndex;
 
@@ -1006,49 +943,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 		setQuickLook((open) => (open ? {...open, autoPlay: false} : open));
 	}, []);
 
-	// The hub registers one key handler. It gets a key after every owner above it (gates, readers,
-	// the keyboard and every dialog) and before the Guide and Exit remaps, on keydown and on keyup.
-	// A keyup goes to it only when its keydown did, so a press another owner took never ends there.
-	const hubKeyHandlerRef = useRef(null);
-	const hubKeysDownRef = useRef(new Set());
-	const registerHubKeyHandler = useCallback((fn) => {
-		hubKeyHandlerRef.current = typeof fn === 'function' ? fn : null;
-		hubKeysDownRef.current.clear();
-	}, []);
-	// Back over a kickoff notice that offers "OK to switch" on the hub's gallery dismisses it, before
-	// the hub sees the key. Set further down, where the notice is known.
-	const hubNoticeBackRef = useRef(null);
-	const hubOwnsKeysRef = useRef(false);
-	hubOwnsKeysRef.current = panelIndex === PANELS.HUB &&
-		!isPinGateActive && !isPinChecking && !timesUp && !setupWizardActive &&
-		!showExitDialog && !syncPlayDialogOpen && !updateInfo && !showAccountModal && !showServerMessages &&
-		!showSettingsPanel && !quickLookShown && !showShuffleOverlay && !photoViewerItem && !reading && !unreadableBook;
-	const offerKeyToHub = (e) => {
-		const handler = hubKeyHandlerRef.current;
-		if (!handler || !hubOwnsKeysRef.current || isTvKeyboardVisible()) return false;
-		let consumed = false;
-		try {
-			consumed = handler(e) === true;
-		} catch (err) {
-			console.error('[TVHub] key handler failed:', err);
-		}
-		if (consumed) {
-			e.preventDefault();
-			e.stopPropagation();
-		}
-		return consumed;
-	};
-
-	useEffect(() => {
-		const handleKeyUp = (e) => {
-			if (!hubKeysDownRef.current.has(e.keyCode)) return;
-			hubKeysDownRef.current.delete(e.keyCode);
-			offerKeyToHub(e);
-		};
-		window.addEventListener('keyup', handleKeyUp, true);
-		return () => window.removeEventListener('keyup', handleKeyUp, true);
-	}, []); // eslint-disable-line react-hooks/exhaustive-deps
-
 	const [launchStep, setLaunchStep] = useState('waiting');
 	const leftRef = useRef(false);
 	const leave = useCallback(() => {
@@ -1059,11 +953,11 @@ const AppContent = ({launch, onExit, ...props}) => {
 	const signInOnly = launch?.type === 'login';
 	// The root is only passed through on the way to the launched page and back, so it isn't drawn.
 	const rootHidden = Boolean(onExit) && isAuthenticated && launch?.type !== 'now' && launchStep !== 'stay';
-	const atRoot = panelIndex === PANELS.BROWSE || panelIndex === PANELS.HUB;
+	const atRoot = panelIndex === PANELS.BROWSE;
 	const overlayOpen = showExitDialog || syncPlayDialogOpen || showAccountModal || showServerMessages || showSettingsPanel ||
 		quickLookShown || showShuffleOverlay || Boolean(photoViewerItem) || Boolean(reading) || Boolean(unreadableBook);
 	const leavesOnBack = Boolean(onExit) && !signInOnly && !setupWizardActive && launchStep !== 'open';
-	const leavesAtRoot = Boolean(onExit) && launch?.type === 'now' && panelIndex === rootPanel && !overlayOpen && !updateInfo;
+	const leavesAtRoot = Boolean(onExit) && launch?.type === 'now' && panelIndex === PANELS.BROWSE && !overlayOpen && !updateInfo;
 
 	const remoteAppRef = useRef(null);
 	useEffect(() => {
@@ -1094,19 +988,10 @@ const AppContent = ({launch, onExit, ...props}) => {
 			if (e.keyCode === KEYS.BACKSPACE && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
 				return;
 			}
-			if (hubOwnsKeysRef.current && isBackKey(e) && hubNoticeBackRef.current?.()) {
-				e.preventDefault();
-				e.stopPropagation();
-				return;
-			}
-			if (hubOwnsKeysRef.current && hubKeyHandlerRef.current && !isTvKeyboardVisible()) {
-				hubKeysDownRef.current.add(e.keyCode);
-				if (offerKeyToHub(e)) return;
-			}
 			// The remote's Guide key opens the live TV guide from anywhere, and Exit goes home rather
 			// than closing the app. The player handles both itself.
 			const remapped = e.keyCode === KEYS.GUIDE || isExitKey(e);
-			if (remapped && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.LOGIN && !hubShell &&
+			if (remapped && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.LOGIN &&
 				!isPinGateActive && !isPinChecking && !timesUp && !setupWizardActive) {
 				e.preventDefault();
 				if (isExitKey(e)) remoteAppRef.current?.goHome();
@@ -1179,16 +1064,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 					return;
 				}
 
-				// Back at the hub never closes the app. With the hub as the root, Back on Home goes to it.
-				if (panelIndex === PANELS.HUB) {
-					return;
-				}
 				if (panelIndex === PANELS.YOUTUBE) {
-					handleBack();
-					return;
-				}
-				if (panelIndex === PANELS.BROWSE && hubRoot) {
-					if (backHandlerRef.current?.()) return;
 					handleBack();
 					return;
 				}
@@ -1221,7 +1097,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 
 		window.addEventListener('keydown', handleKeyDown, true);
 		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, hubRoot, hubShell, leavesOnBack, leavesAtRoot, leave]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, leavesOnBack, leavesAtRoot, leave]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	// The account stays saved, so it can be chosen again from the picker once its hours are back.
 	const handleTimesUpSwitchUser = useCallback(() => {
@@ -1232,8 +1108,8 @@ const AppContent = ({launch, onExit, ...props}) => {
 
 	const handleLoggedIn = useCallback(() => {
 		setPanelHistory([]);
-		navigateTo(rootPanel, false);
-	}, [navigateTo, rootPanel]);
+		navigateTo(PANELS.BROWSE, false);
+	}, [navigateTo]);
 
 	// Every way out of the wizard lands on home, whether it was the first run
 	// or a re run started from Settings.
@@ -1241,8 +1117,8 @@ const AppContent = ({launch, onExit, ...props}) => {
 		setSetupWizardActive(false);
 		setShowSettingsPanel(false);
 		setPanelHistory([]);
-		navigateTo(rootPanel, false);
-	}, [navigateTo, rootPanel]);
+		navigateTo(PANELS.BROWSE, false);
+	}, [navigateTo]);
 
 	const handleRunSetupWizard = useCallback(() => {
 		beginSetupWizardRerun();
@@ -1735,9 +1611,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 		navigateTo(PANELS.SEERR_DISCOVER);
 	}, [navigateTo]);
 
-	// Home in the navigation always means Home. Exit, the player's Exit and a server's GoHome go to
-	// the root, which is Home too unless the hub is on.
-	const resetNavigation = useCallback(() => {
+	const handleHome = useCallback(() => {
 		setPanelHistory([]);
 		setSelectedItem(null);
 		setSelectedLibrary(null);
@@ -1746,23 +1620,9 @@ const AppContent = ({launch, onExit, ...props}) => {
 		setStudioFilter(null);
 		setSeerrBrowse(null);
 		setSeerrPerson(null);
-	}, []);
-
-	const handleHome = useCallback(() => {
-		resetNavigation();
 		window.dispatchEvent(new CustomEvent('moonfin:browseRefresh'));
 		setPanelIndex(PANELS.BROWSE);
-	}, [resetNavigation]);
-
-	const goRoot = useCallback(() => {
-		if (rootPanelRef.current !== PANELS.HUB) {
-			handleHome();
-			return;
-		}
-		resetNavigation();
-		setHubResetToken((token) => token + 1);
-		setPanelIndex(PANELS.HUB);
-	}, [handleHome, resetNavigation]);
+	}, []);
 
 	// Exit in the player goes home, past wherever playback was started from.
 	const handlePlayerHome = useCallback(() => {
@@ -1770,11 +1630,8 @@ const AppContent = ({launch, onExit, ...props}) => {
 		setPlayingItem(null);
 		setPlaybackOptions(null);
 		setIsResume(false);
-		goRoot();
-	}, [goRoot]);
-
-	const handlePlayerHomeRef = useRef(null);
-	handlePlayerHomeRef.current = handlePlayerHome;
+		handleHome();
+	}, [handleHome]);
 
 	// Home pressed in the navigation while Home is showing draws a new media bar set.
 	const handleNavHome = useCallback(() => {
@@ -1906,7 +1763,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 		},
 		goHome: () => {
 			clearForRemote();
-			goRoot();
+			handleHome();
 		},
 		showMessage: showRemoteMessage,
 		playItems: playFromRemote,
@@ -2016,7 +1873,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 			return;
 		}
 		setPanelHistory([]);
-		setPanelIndex(rootPanelRef.current);
+		setPanelIndex(PANELS.BROWSE);
 	}, []);
 
 	// A Seerr title opens on the same detail screen as everything else. One the library
@@ -2077,293 +1934,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 		onSelectNetwork: handleSelectSeerrNetwork,
 		onOpenCollection: handleOpenSeerrCollection
 	}), [handleSelectSeerrItem, handleSelectSeerrPerson, handleSelectSeerrKeyword, handleSelectSeerrGenre, handleSelectSeerrNetwork, handleOpenSeerrCollection]);
-
-	// ---- TV hub ----
-	// Everything below does nothing while the hub is off: no listener, no timer, no stored mark.
-	const kidsMode = isKidsMode(settings);
-	const [pageVisible, setPageVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
-	// Still set for a moment after the page comes back, so a relaunch that arrives with the return
-	// counts as one after hidden.
-	const pageHiddenRef = useRef(false);
-	useEffect(() => {
-		if (!hubRoot) return undefined;
-		let timer = null;
-		const onChange = () => {
-			const hidden = document.hidden;
-			clearTimeout(timer);
-			setPageVisible(!hidden);
-			if (hidden) {
-				pageHiddenRef.current = true;
-				youTubeRef.current.hidden = true;
-			}
-			else timer = setTimeout(() => { pageHiddenRef.current = false; }, MERGE_WINDOW_MS);
-		};
-		document.addEventListener('visibilitychange', onChange);
-		return () => {
-			clearTimeout(timer);
-			document.removeEventListener('visibilitychange', onChange);
-		};
-	}, [hubRoot]);
-
-	const hubShellShown = hubRoot && hubShell && !isAuthenticated;
-	const hubGateActive = pinPending || timesUp || setupWizardActive;
-
-	// Tizen sends a relaunch as an appcontrol with no Smart Hub payload. Playback on screen is never
-	// interrupted, a page that never left goes to the root without a new PIN, and a return from
-	// another app runs the full relaunch steps, which ask for the PIN again.
-	useEffect(() => {
-		if (!hubRoot || !isTizen()) return undefined;
-		const accept = createRelaunchFilter(COLD_START_AT);
-		let remove = null;
-		let cancelled = false;
-		import('@moonfin/platform-tizen/hubSystem').then((system) => {
-			if (cancelled) return;
-			remove = system.onRelaunch(() => {
-				if (!accept(Date.now())) return;
-				const action = relaunchAction({
-					hidden: document.hidden || pageHiddenRef.current,
-					playing: panelIndexRef.current === PANELS.PLAYER || panelIndexRef.current === PANELS.YOUTUBE
-				});
-				pageHiddenRef.current = false;
-				if (action === 'full') relaunchStepsRef.current?.();
-				else if (action === 'root') remoteAppRef.current?.goHome();
-				if (action !== 'none') retryHubShell();
-			});
-		}).catch(() => {});
-		return () => {
-			cancelled = true;
-			remove?.();
-		};
-	}, [hubRoot, retryHubShell]);
-
-	// The shell asks the server again every minute while it shows, and at every return to the app.
-	useEffect(() => {
-		if (!hubShellShown || !pageVisible) return undefined;
-		const timer = setInterval(retryHubShell, 60000);
-		return () => clearInterval(timer);
-	}, [hubShellShown, pageVisible, retryHubShell]);
-	const wasVisibleRef = useRef(pageVisible);
-	useEffect(() => {
-		if (pageVisible && !wasVisibleRef.current) {
-			if (hubShellShown) retryHubShell();
-			if (panelIndexRef.current === PANELS.HUB) setHubResetToken((token) => token + 1);
-		}
-		wasVisibleRef.current = pageVisible;
-	}, [pageVisible, hubShellShown, retryHubShell]);
-
-	// Whether the profile is free of every restriction, kept at each completed check, so the shell
-	// can tell whether YouTube may start without asking the server.
-	const pinCheckDone = Boolean(pinSession) && pinChecked === pinSession;
-	useEffect(() => {
-		if (!hubRoot || !isAuthenticated || !user?.Id || !pinCheckDone || timesUp) return undefined;
-		let cancelled = false;
-		loadParentalControls().then(() => {
-			if (cancelled) return;
-			saveUnrestrictedMark(user.Id, profileUnrestricted({
-				kidsMode, pinEnabled: isSignInPinEnabled(signInPin), user, blockedRatings: getBlockedRatings()
-			}));
-		});
-		return () => { cancelled = true; };
-	}, [hubRoot, isAuthenticated, user, pinCheckDone, timesUp, kidsMode, signInPin]);
-
-	const shellMark = useMemo(
-		() => hubShellShown && readUnrestrictedMark(jellyfinApi.getUserId()),
-		[hubShellShown]
-	);
-	const hubYouTube = youTubeAllowed({kidsMode, shell: hubShellShown, unrestrictedMark: shellMark});
-	const hubActive = panelIndex === PANELS.HUB && pageVisible;
-
-	const {rows: hubRows, notice: hubNotice, dismissNotice: dismissHubNotice} = useTVHubData({
-		enabled: hubRoot && (hubShellShown || (isAuthenticated && !hubGateActive)),
-		menuActive: hubActive,
-		settings,
-		userId: hubShellShown ? null : (user?.Id || null),
-		serverId: hubShellShown ? null : (user?.ServerId || null),
-		allowLive: !kidsMode && !hubShellShown,
-		allowYouTube: hubYouTube,
-		shell: hubShellShown
-	});
-
-	// The hub may change its own settings, and only those. Turning it off stays in Settings.
-	const updateHubSetting = useCallback((key, value) => {
-		if (typeof key !== 'string' || key.indexOf('hub') !== 0 || key === 'hubEnabled') return;
-		updateSettings({[key]: value});
-	}, [updateSettings]);
-
-	const [hubLeaving, setHubLeaving] = useState(false);
-	const [hubError, setHubError] = useState(null);
-
-	// A kickoff notice tunes through the same guard as every other channel start. Whatever played
-	// stops first, with its progress report: the player hands over its own teardown as `release`,
-	// else the shared release runs. A switch of panel or account, or a gate, while that runs
-	// cancels the tune. Back afterwards goes to the root.
-	const kickoffBusyRef = useRef(false);
-	const userIdRef = useRef(user?.Id);
-	userIdRef.current = user?.Id;
-	const playKickoff = useCallback(async (source) => {
-		if (kickoffBusyRef.current) return;
-		const item = source?.item || hubNotice?.item;
-		const lineup = source?.lineup || hubNotice?.lineup;
-		dismissHubNotice?.();
-		if (!item || !channelAllowed()) return;
-		// The player already on that channel, by tune or by surfing, keeps playing: a teardown here
-		// would never reload, as the item stays the same.
-		if (source?.playingId != null && String(source.playingId) === String(item.Id)) return;
-		const startPanel = panelIndexRef.current;
-		const startUser = userIdRef.current;
-		kickoffBusyRef.current = true;
-		try {
-			if (source?.release) await source.release();
-			else if (playingItem) await remoteControl.releasePlayer();
-		} catch (err) {
-			console.warn('[TVHub] stopping playback for a kickoff failed:', err);
-		} finally {
-			kickoffBusyRef.current = false;
-		}
-		if (panelIndexRef.current !== startPanel || userIdRef.current !== startUser) return;
-		if (!channelAllowed()) {
-			// The player already let go of its stream, so it does not stay on a black screen.
-			if (source?.release) handlePlayerHomeRef.current?.();
-			return;
-		}
-		setPanelHistory([]);
-		setQuickLook(null);
-		setMusicInBackground(false);
-		setPlayingItem(item);
-		setPlaybackOptions(lineup?.length ? {liveTvChannels: lineup} : null);
-		setIsResume(false);
-		setPanelIndex(PANELS.PLAYER);
-	}, [hubNotice, dismissHubNotice, channelAllowed, playingItem]);
-
-	const handleHubAction = useCallback(async (action) => {
-		const type = action?.type;
-		setHubError(null);
-		if (hubShellShown && type !== 'retry' && type !== 'youtube' && type !== 'cancel' && type !== 'signIn') return;
-		switch (type) {
-			case 'browse':
-				navigateTo(PANELS.BROWSE);
-				break;
-			case 'guide':
-				if (!kidsMode) navigateTo(PANELS.LIVETV);
-				break;
-			case 'youtube': {
-				if (!hubYouTube) return;
-				// Back, a newer attempt, a gate, another account or leaving the hub cancels it. A launch
-				// already handed to the OS cannot be taken back, so YouTube may still come up.
-				const yt = youTubeRef.current;
-				const attempt = ++yt.seq;
-				yt.live = attempt;
-				yt.hidden = false;
-				const isCancelled = () => yt.live !== attempt;
-				setHubLeaving(true);
-				let started = false;
-				if (isTizen()) {
-					try {
-						const system = await import('@moonfin/platform-tizen/hubSystem');
-						started = await system.launchYouTube(isCancelled);
-					} catch (err) {
-						started = false;
-					}
-				}
-				// A newer attempt owns the leaving state and its own error.
-				if (yt.seq !== attempt) return;
-				setHubLeaving(false);
-				if (isCancelled()) return;
-				yt.live = 0;
-				// A page that hid meanwhile most likely made way for YouTube: no error over it.
-				if (!started && !yt.hidden) setHubError($L('YouTube did not start'));
-				break;
-			}
-			case 'retry':
-				if (hubShellShown) retryHubShell();
-				break;
-			case 'signIn':
-				if (hubShellShown) leaveHubShell();
-				break;
-			case 'cancel':
-				youTubeRef.current.live = 0;
-				setHubLeaving(false);
-				break;
-			case 'channel':
-				if (action.item) handlePlayChannel(action.item, action.lineup);
-				break;
-			case 'resume':
-				if (action.item && !(await isBlocked(action.item))) handlePlay(action.item, true);
-				break;
-			case 'kickoff':
-				playKickoff(action);
-				break;
-			default:
-				break;
-		}
-	}, [hubShellShown, kidsMode, hubYouTube, navigateTo, retryHubShell, leaveHubShell, handlePlayChannel, handlePlay, playKickoff]);
-
-	// A YouTube launch still on its way is cancelled once the hub is no longer on screen, a gate
-	// opens, YouTube is no longer allowed, the account changes, or the app unmounts.
-	const hubOnScreen = panelIndex === PANELS.HUB;
-	useEffect(() => {
-		const yt = youTubeRef.current;
-		return () => { yt.live = 0; };
-	}, [hubOnScreen, hubGateActive, hubYouTube, isAuthenticated, user?.Id]);
-
-	// Where a kickoff notice may show, and where it offers OK (phase B 13.1). One notice for the
-	// whole app, drawn here over the hub and every panel. OK switches only on the hub's gallery and
-	// in the player with its controls hidden, and only with no gate or dialog of the app's open.
-	const [hubMode, setHubMode] = useState(null);
-	const [playerKickoffSwitch, setPlayerKickoffSwitch] = useState(false);
-	const noticeShown = Boolean(hubNotice && hubRoot && !kidsMode && !hubShellShown && settings.hubNotices !== false &&
-		!hubGateActive && !isPinGateActive && !isPinChecking && pageVisible);
-	const appFree = !showExitDialog && !syncPlayDialogOpen && !updateInfo && !showAccountModal && !showServerMessages &&
-		!showSettingsPanel && !quickLookShown && !showShuffleOverlay && !photoViewerItem && !reading && !unreadableBook &&
-		!showScreensaver;
-	const kickoffArmed = noticeShown && appFree && panelIndex === PANELS.PLAYER && !backgroundMusic;
-	const noticeCanSwitch = noticeShown && appFree && (
-		(panelIndex === PANELS.HUB && hubMode === 'gallery' && !hubLeaving) ||
-		(kickoffArmed && playerKickoffSwitch)
-	);
-	hubNoticeBackRef.current = noticeCanSwitch && panelIndex === PANELS.HUB && !isTvKeyboardVisible()
-		? () => {
-			dismissHubNotice?.();
-			return true;
-		}
-		: null;
-	const handlePlayerKickoff = useCallback((source) => playKickoff({release: source?.release, playingId: source?.playingId}), [playKickoff]);
-
-	const handleHubFailed = useCallback(() => {
-		hubKeyHandlerRef.current = null;
-		setHubFailed(true);
-	}, []);
-
-	// The hub never stays the panel once it is not the root, or once the shell has ended in sign-in.
-	useEffect(() => {
-		if (panelIndex !== PANELS.HUB) return;
-		if (!hubRoot) setPanelIndex(isAuthenticated ? PANELS.BROWSE : PANELS.LOGIN);
-		else if (!isAuthenticated && !hubShell) setPanelIndex(PANELS.LOGIN);
-	}, [panelIndex, hubRoot, isAuthenticated, hubShell]);
-
-	useEffect(() => {
-		if (panelIndex !== PANELS.HUB) {
-			setHubError(null);
-			setHubLeaving(false);
-			setHubMode(null);
-		}
-	}, [panelIndex]);
-
-	// Back at the hub never closes the app, so Settings offers the way out while the hub is on.
-	// The exit dialog asks first, as Back on Home does with the hub off.
-	useEffect(() => {
-		const onExitRequest = () => {
-			if (settings.exitConfirmation === false) {
-				performAppCleanup();
-				exitApp();
-				return;
-			}
-			setShowSettingsPanel(false);
-			setShowExitDialog(true);
-		};
-		window.addEventListener('moonfin:exitApp', onExitRequest);
-		return () => window.removeEventListener('moonfin:exitApp', onExitRequest);
-	}, [settings.exitConfirmation, performAppCleanup]);
 
 	const handlePinInputChange = useCallback((e) => {
 		const nextValue = String(e.target.value || '').replace(/\D/g, '').slice(0, 4);
@@ -2529,7 +2099,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 
 	const showNavBar = panelIndex !== PANELS.LOGIN &&
 		!(rootHidden && atRoot) &&
-		panelIndex !== PANELS.HUB &&
 		panelIndex !== PANELS.PLAYER &&
 		panelIndex !== PANELS.YOUTUBE &&
 		panelIndex !== PANELS.GAME_PLAYER &&
@@ -2803,26 +2372,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 								/>
 							)}
 						</Panel>
-						<Panel>
-							{!rootHidden && panelIndex === PANELS.HUB && (
-								<HubBoundary onFail={handleHubFailed}>
-									<TVHub
-										active={hubActive}
-										settings={settings}
-										updateSetting={updateHubSetting}
-										rows={hubRows}
-										onAction={handleHubAction}
-										shell={hubShellShown}
-										leaving={hubLeaving}
-										error={hubError}
-										registerKeyHandler={registerHubKeyHandler}
-										notice={noticeShown ? hubNotice : null}
-										onModeChange={setHubMode}
-										resetToken={hubResetToken}
-									/>
-								</HubBoundary>
-							)}
-						</Panel>
 						{/* The YouTube player's place, drawn after the panels like the player. */}
 						<Panel />
 					</Panels>
@@ -2851,10 +2400,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 							onPlayNext={handlePlayNext}
 							onSelectPerson={handleSelectPersonFromPlayer}
 							onPausedChange={setIsPlayerPaused}
-							kickoff={kickoffArmed}
-							onKickoff={handlePlayerKickoff}
-							onKickoffDismiss={dismissHubNotice}
-							onKickoffSwitchChange={setPlayerKickoffSwitch}
 						/>
 					)}
 					{panelIndex === PANELS.YOUTUBE && youTube && (
@@ -2870,7 +2415,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 				{/* Covered screens hide Home rather than unmount it, so going back is instant and lands on
 				the same card. It's let go at sign in and during playback, which wants the memory. */}
 				{!rootHidden && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.GAME_PLAYER &&
-					panelIndex !== PANELS.YOUTUBE && (!hubRoot || browseSeen || panelIndex === PANELS.BROWSE) && (
+					panelIndex !== PANELS.YOUTUBE && (
 					<HomeLayer style={panelIndex === PANELS.BROWSE ? null : hiddenStyle}>
 						<Browse
 							onSelectItem={handleSelectItem}
@@ -3023,8 +2568,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 				!photoViewerItem && !reading && (
 				<SeasonalTheme theme={settings.seasonalTheme} density={settings.seasonalDensity} follower={settings.seasonalFollower} />
 			)}
-			{/* The notice never takes focus. The hub and the player read OK for it where it offers OK. */}
-			{noticeShown && <KickoffNotice notice={hubNotice} canSwitch={noticeCanSwitch} />}
 			<NoConnection />
 			<RemoteHelp />
 			{connectionState !== 'connected' && isAuthenticated && (

@@ -783,7 +783,6 @@ const turnView = (state, step) => {
 };
 
 const topBack = (state) => {
-	if (state.closeOnBack === false) return null;
 	if (state.closeOnBack || (state.exitAskedAt && state.now - state.exitAskedAt <= EXIT_MS)) return {type: 'exit'};
 	state.exitAskedAt = state.now;
 	state.message = 'Press RETURN again to close Moonfin';

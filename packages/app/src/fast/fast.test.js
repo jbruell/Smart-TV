@@ -857,10 +857,13 @@ describe('RETURN and EXIT', () => {
 		expect(mockExitApp).toHaveBeenCalledTimes(1);
 	});
 
-	test('with the TV hub on RETURN never closes', async () => {
-		await begin({settings: {hubEnabled: true, exitConfirmation: false}});
-		await press('RETURN RETURN');
+	test('a stored hubEnabled changes nothing', async () => {
+		await begin({settings: {hubEnabled: true}});
+		await press('RETURN');
+		expect($('[data-message]').textContent).toBe('Press RETURN again to close Moonfin');
 		expect(mockExitApp).not.toHaveBeenCalled();
+		await press('RETURN');
+		expect(mockExitApp).toHaveBeenCalledTimes(1);
 	});
 
 	test('it says so first on every page at the top, and goes back to it from below', async () => {

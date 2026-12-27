@@ -2,9 +2,8 @@ import {act, render, screen} from '@testing-library/react';
 
 const mockAuth = {};
 const mockSettingsCtx = {};
-const mockHubData = {rows: [], notice: null, dismissNotice: jest.fn()};
-const mockHub = {props: null, handler: null};
 const mockPlayer = {props: null};
+const mockPanels = {index: null, children: []};
 const mockGates = {pinEnabled: false, timesUp: false};
 const mockExitApp = jest.fn();
 const mockApp = {ref: null};
@@ -25,7 +24,10 @@ jest.mock('react/jsx-dev-runtime', () => {
 jest.mock('@enact/i18n/$L', () => (text) => text);
 jest.mock('@enact/sandstone/ThemeDecorator', () => (C) => C);
 jest.mock('@enact/sandstone/Panels', () => ({
-	Panels: ({children}) => children,
+	Panels: ({index, children}) => {
+		Object.assign(mockPanels, {index, children});
+		return children;
+	},
 	Panel: ({children}) => children || null
 }));
 jest.mock('@enact/spotlight', () => ({
@@ -90,10 +92,6 @@ jest.mock('../services/video', () => ({
 	setupPlatformLifecycle: () => () => {}
 }));
 jest.mock('../services/multiServerManager', () => ({getActiveServer: () => Promise.resolve(null)}));
-jest.mock('../services/tvHub', () => ({
-	useTVHubData: () => mockHubData,
-	KickoffNotice: jest.requireActual('../services/tvHub/KickoffNotice').KickoffNotice
-}));
 jest.mock('../utils/appLifecycle', () => ({activateApp: () => {}, exitApp: () => mockExitApp()}));
 jest.mock('../utils/setupWizardGate', () => ({shouldRun: () => false, beginRerun: () => {}}));
 jest.mock('../utils/languagePrefSeed', () => ({seedLanguagePreferences: () => {}}));
@@ -145,23 +143,6 @@ jest.mock('../views/LiveTV', () => ({__esModule: true, default: () => <div data-
 jest.mock('../views/Settings', () => mockStub('settings'));
 jest.mock('../views/Search', () => mockStub('search'));
 jest.mock('../views/Settings/achievements/achievementIcons', () => ({achievementIconPath: () => ''}));
-jest.mock('../views/TVHub', () => {
-	const {useEffect} = require('react');
-	const TVHub = (props) => {
-		mockHub.props = props;
-		const {active, registerKeyHandler} = props;
-		useEffect(() => {
-			if (!active) return undefined;
-			registerKeyHandler((e) => {
-				mockHub.handler(e);
-				return true;
-			});
-			return () => registerKeyHandler(null);
-		}, [active, registerKeyHandler]);
-		return <div data-testid="hub" />;
-	};
-	return {__esModule: true, default: TVHub};
-});
 jest.mock('../views/Player', () => ({
 	__esModule: true,
 	default: (props) => {
@@ -190,7 +171,6 @@ const key = (keyCode, type = 'keydown') => {
 	return e;
 };
 const BACK = 10009;
-const ENTER = 13;
 
 const flush = async () => {
 	await act(async () => {
@@ -202,11 +182,11 @@ const signIn = (overrides = {}) => Object.assign(mockAuth, {
 	isAuthenticated: true, isLoading: false, logout: jest.fn(), serverUrl: 'http://server', serverName: 'S',
 	api: {getUserConfiguration: () => Promise.resolve({}), getLibraries: () => Promise.resolve({Items: []})}, user: {Id: 'u1', ServerId: 's1', Policy: {}},
 	hasMultipleServers: false, accessToken: 't', connectionState: 'online', revalidateSession: () => {},
-	leaveSession: () => {}, serverType: 'jellyfin', hubShell: false, retryHubShell: () => {}
+	leaveSession: () => {}, serverType: 'jellyfin'
 }, overrides);
 
 const setSettings = (settings) => Object.assign(mockSettingsCtx, {
-	settings: {exitConfirmation: true, hubNotices: true, ...settings},
+	settings: {exitConfirmation: true, ...settings},
 	activeTheme: null, syncOnLogin: () => Promise.resolve(), updateSettings: jest.fn(), loaded: true
 });
 
@@ -217,11 +197,7 @@ const mount = async () => {
 };
 
 beforeEach(() => {
-	mockHub.props = null;
-	mockHub.handler = jest.fn();
 	mockPlayer.props = null;
-	mockHubData.notice = null;
-	mockHubData.dismissNotice = jest.fn();
 	mockYouTube.props = null;
 	mockYouTube.mounts = 0;
 	mockTimer.dismiss.mockClear();
@@ -230,7 +206,7 @@ beforeEach(() => {
 	mockExitApp.mockClear();
 	mockReleasePlayer.mockClear();
 	signIn();
-	setSettings({hubEnabled: true});
+	setSettings({});
 });
 
 const LINK = {videoId: 'dQw4w9WgXcQ', startSeconds: 7};
@@ -248,33 +224,34 @@ const back = async () => {
 };
 
 const intoPlayer = async () => {
-	await act(async () => { await mockHub.props.onAction({type: 'resume', item: {Id: 'film', Type: 'Movie'}}); });
+	mockAuth.api.getItem = (Id) => Promise.resolve({Id, Type: 'Movie'});
+	await act(async () => { await mockApp.ref.current.playItems(['film'], {startIndex: 0}); });
 	await flush();
 	expect(screen.getByTestId('player')).toBeTruthy();
 };
 
-test('a link on the hub releases the player and plays, and Back returns to the hub', async () => {
+test('a link on Home releases the player and plays, and Back returns to Home', async () => {
 	await mount();
 	expect(await share()).toBe(true);
 	expect(mockReleasePlayer).toHaveBeenCalledTimes(1);
 	expect(screen.getByTestId('youtube').dataset.video).toBe(LINK.videoId);
 	expect(mockYouTube.props.startSeconds).toBe(7);
-	expect(screen.queryByTestId('hub')).toBeNull();
+	expect(screen.queryByTestId('browse')).toBeNull();
 	expect(mockTimer.enabled).toBe(false);
 	expect(mockTimer.dismiss).toHaveBeenCalled();
-	key(ENTER);
-	expect(mockHub.handler).not.toHaveBeenCalled();
+	// Panels picks its child by position, so the link's place must be the last, empty one.
+	expect(mockPanels.index).toBe(mockPanels.children.length - 1);
+	expect(mockPanels.children[mockPanels.index].props.children).toBeUndefined();
 	await back();
-	expect(screen.getByTestId('hub')).toBeTruthy();
+	expect(mockPanels.index).toBe(1);
+	expect(screen.getByTestId('browse')).toBeTruthy();
 	expect(screen.queryByTestId('youtube')).toBeNull();
 	expect(screen.queryByTestId('exit-dialog')).toBeNull();
 });
 
-test('on Home with the hub off the link plays and closing shows Home again', async () => {
-	setSettings({hubEnabled: false});
+test('closing the YouTube player shows Home again', async () => {
 	await mount();
 	await share();
-	expect(screen.queryByTestId('browse')).toBeNull();
 	await act(async () => { mockYouTube.props.onClose(); });
 	expect(screen.getByTestId('browse')).toBeTruthy();
 	expect(screen.queryByTestId('exit-dialog')).toBeNull();
@@ -296,7 +273,7 @@ test.each([
 	expect(screen.queryByTestId('player')).toBeNull();
 	expect(screen.getByTestId('youtube')).toBeTruthy();
 	await back();
-	expect(screen.getByTestId('hub')).toBeTruthy();
+	expect(screen.getByTestId('browse')).toBeTruthy();
 });
 
 test('a second link replaces the video and one Back leaves', async () => {
@@ -306,7 +283,7 @@ test('a second link replaces the video and one Back leaves', async () => {
 	expect(screen.getByTestId('youtube').dataset.video).toBe('aaaaaaaaaaa');
 	expect(mockYouTube.mounts).toBe(2);
 	await back();
-	expect(screen.getByTestId('hub')).toBeTruthy();
+	expect(screen.getByTestId('browse')).toBeTruthy();
 });
 
 test('a link that arrives during a pending release wins over the older one', async () => {
@@ -405,3 +382,15 @@ test.each([
 	jest.restoreAllMocks();
 });
 
+
+test.each([
+	['opens the player', false, {}],
+	['stays off in kids mode', true, {kidsModeEnabled: true}]
+])('a TV channel from another client %s', async (name, refused, settings) => {
+	setSettings(settings);
+	mockAuth.api.getItem = (Id) => Promise.resolve({Id, Type: 'TvChannel'});
+	await mount();
+	await act(async () => { await mockApp.ref.current.playItems(['ch1'], {startIndex: 0}); });
+	await flush();
+	expect(screen.queryByTestId('player') === null).toBe(refused);
+});

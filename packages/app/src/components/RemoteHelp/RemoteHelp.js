@@ -13,9 +13,6 @@ const SECTIONS = [
 		['RETURN', 'Back'],
 		['HOME', 'Samsung Smart Hub, leaves Moonfin']
 	]},
-	{title: 'TV Hub', keys: [
-		['Hold OK or 0', 'Gallery mode on or off']
-	]},
 	{title: 'Live TV', keys: [
 		['CH + / −', 'Next or previous channel in the bouquet'],
 		['▲', 'Channel strip'],

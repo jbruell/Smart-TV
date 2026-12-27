@@ -28,10 +28,7 @@ const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
 
 const MENU_LAUNCHES = {Search: {type: 'search'}, Settings: {type: 'settings'}};
 
-const closeOnBackOf = (settings) => {
-	if (settings.hubEnabled === true) return false;
-	return settings.exitConfirmation === false ? true : undefined;
-};
+const closeOnBackOf = (settings) => (settings.exitConfirmation === false ? true : undefined);
 
 const choicesOf = (settings) => ({
 	follow: Array.isArray(settings.fastFollow) ? settings.fastFollow : FOLLOW,

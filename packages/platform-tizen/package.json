@@ -12,7 +12,6 @@
 		"./smarthub": "./src/smarthub.js",
 		"./keys": "./src/keys.js",
 		"./volume": "./src/volume.js",
-		"./countryCode": "./src/countryCode.js",
-		"./hubSystem": "./src/hubSystem.js"
+		"./countryCode": "./src/countryCode.js"
 	}
 }

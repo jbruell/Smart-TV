@@ -15,7 +15,6 @@ import {useSettings} from '../../context/SettingsContext';
 import {useSyncPlay} from '../../context/SyncPlayContext';
 import * as syncPlayService from '../../services/syncPlay';
 import {KEYS, isBackKey, isExitKey, isMediaKey} from '../../utils/keys';
-import {isTvKeyboardVisible} from '../../components/TVKeyboard/keyboardBus';
 import {isPreroll, nextInQueue, shouldAutoAdvance} from '../../utils/cinemaMode';
 import {driftMs, needsSeek, correctionOptions, DRIFT_CHECK_MS, GROUP_SEEK_SETTLE_TIMEOUT_MS} from '../../utils/syncDrift';
 import {createReadyGate} from '../../utils/syncReady';
@@ -84,7 +83,6 @@ import serverLogger from '../../services/serverLogger';
 import {summarizeAvplayTracks, describeSubtitleStream, describeSubtitleStreams} from './subtitleDiagnostics';
 import {describeVideoStream, readVideoSupport} from './videoDiagnostics';
 import useRemotePlayerControls from './useRemotePlayerControls';
-import {canKickoffSwitch, handleKickoffKey} from './kickoffKeys';
 import {registerThemeSheet} from '../../theme/themeOverrides';
 
 import css from './TizenPlayer.module.less';
@@ -122,7 +120,7 @@ const getRootFontSizePx = () => {
  * playback. AVPlay renders on a platform multimedia layer BEHIND the web engine;
  * the web layer must be transparent in the video area for the content to show through.
  */
-const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialSubtitleIndex, initialStartPositionTicks, initialQuality, forceTranscode, onEnded, onBack, onGuide, onHome, onPlayNext, onSelectPerson, audioPlaylist, videoQueue, liveTvChannels, onPausedChange, background, onBackground, kickoff, onKickoff, onKickoffDismiss, onKickoffSwitchChange}) => {
+const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialSubtitleIndex, initialStartPositionTicks, initialQuality, forceTranscode, onEnded, onBack, onGuide, onHome, onPlayNext, onSelectPerson, audioPlaylist, videoQueue, liveTvChannels, onPausedChange, background, onBackground}) => {
 	const {settings, updateSetting} = useSettings();
 	const {isInGroup, lastCommand} = useSyncPlay();
 	const syncPlayCommandRef = useRef(false);
@@ -3110,20 +3108,6 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		return () => clearTimeout(stallRecheckTimerRef.current);
 	}, [isInGroup, isBuffering, readyGate, syncPlaySample]);
 
-	// The app arms the kickoff notice when nothing of its own is open, and reads this back to word
-	// the notice, so the words and the keys always agree.
-	const kickoffSwitch = canKickoffSwitch({
-		kickoff, background, controlsVisible, activeModal, carouselOpen: Boolean(carouselProps),
-		liveError: Boolean(error && isLiveTV),
-		promptShown: skipPromptShown || cinemaSkip.shown || showSkipCredits || showNextEpisode || askStillWatching
-	});
-	const kickoffSwitchChangeRef = useRef(onKickoffSwitchChange);
-	kickoffSwitchChangeRef.current = onKickoffSwitchChange;
-	useEffect(() => {
-		kickoffSwitchChangeRef.current?.(kickoffSwitch);
-	}, [kickoffSwitch]);
-	useEffect(() => () => kickoffSwitchChangeRef.current?.(false), []);
-
 	// ==============================
 	// Global Key Handler
 	// ==============================
@@ -3134,10 +3118,6 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			const key = e.key || e.keyCode;
 			// The channel carousel takes every key while it's up.
 			if (carouselOpenRef.current) return;
-
-			// OK switches to the kicked-off channel after this player's own teardown with its stop report.
-			if (kickoffSwitch && !isTvKeyboardVisible() &&
-				handleKickoffKey(e, {onKickoff, onDismiss: onKickoffDismiss, release: teardownPlayback, playingId: item?.Id})) return;
 
 			if (e.keyCode === KEYS.GUIDE || isExitKey(e)) {
 				e.preventDefault();

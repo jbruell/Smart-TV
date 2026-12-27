@@ -522,7 +522,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			hints: [
 				focus && ['OK', focus.event.start <= state.now ? 'Watch' : 'Show in the guide'],
 				sports && [CHANNEL_KEYS, 'Sport'],
-				!focus && state.closeOnBack !== false && ['RETURN', 'Close Moonfin']
+				!focus && ['RETURN', 'Close Moonfin']
 			]
 		};
 	};

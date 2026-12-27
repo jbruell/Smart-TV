@@ -585,10 +585,8 @@ describe('leaving', () => {
 		expect(press(state, 'RETURN')).toEqual({type: 'exit'});
 	});
 
-	test('the settings decide whether it asks, closes or stays', () => {
+	test('without confirmation one RETURN closes', () => {
 		expect(press(stateWith({closeOnBack: true}), 'RETURN')).toEqual({type: 'exit'});
-		const stays = stateWith({closeOnBack: false});
-		expect(press(stays, 'RETURN RETURN')).toBeNull();
 	});
 
 	test.each(['EXIT', 'GUIDE'])('%s goes to Live TV from every page', (name) => {

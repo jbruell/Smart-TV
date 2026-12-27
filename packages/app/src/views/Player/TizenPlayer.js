@@ -121,6 +121,10 @@ const getRootFontSizePx = () => {
  * playback. AVPlay renders on a platform multimedia layer BEHIND the web engine;
  * the web layer must be transparent in the video area for the content to show through.
  */
+// A switch that takes longer than this no longer holds back the next one.
+const SWITCH_LIMIT_MS = 30000;
+const newSwitchQueue = () => ({running: false, turn: 0, waiting: new Map()});
+
 const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialSubtitleIndex, initialStartPositionTicks, initialQuality, forceTranscode, onEnded, onBack, onGuide, onHome, onPlayNext, onSelectPerson, audioPlaylist, videoQueue, liveTvChannels, onPausedChange, background, onBackground, overPlayer}) => {
 	const {settings, updateSetting} = useSettings();
 	const {isInGroup, lastCommand} = useSyncPlay();
@@ -299,7 +303,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// The item that the tracks and the next episode belong to.
 	const loadedItemRef = useRef(null);
 	const switchTurnRef = useRef(0);
-	const subtitleChoiceRef = useRef(0);
+	const switchQueueRef = useRef(newSwitchQueue());
+	// The switch functions of the latest render, since a choice can wait through several.
+	const switchersRef = useRef(null);
 	// The tracks that really play, for the check mark to fall back to when the server refuses another one.
 	const playingSubtitleRef = useRef({index: -1});
 	const playingAudioRef = useRef(null);
@@ -968,18 +974,43 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		liveRecoveryRef.current?.setPaused(isPausedRef.current);
 	}, []);
 
+	// Track switches run one at a time, so no stream opens over another. Of the choices that wait, the latest
+	// of each kind runs. `isCurrent` says no once the item is left or a later switch has taken over.
+	const queueSwitch = useCallback(async (kind, ...args) => {
+		const queue = switchQueueRef.current;
+		queue.waiting.set(kind, {args, sameItem: sameItemCheck()});
+		if (queue.running) return;
+		queue.running = true;
+		while (queue.waiting.size) {
+			const [next, choice] = queue.waiting.entries().next().value;
+			queue.waiting.delete(next);
+			if (!choice.sameItem()) continue;
+			const turn = ++queue.turn;
+			const isCurrent = () => choice.sameItem() && turn === queue.turn;
+			await Promise.race([
+				switchersRef.current[next](isCurrent, ...choice.args),
+				new Promise((resolve) => setTimeout(resolve, SWITCH_LIMIT_MS))
+			]);
+		}
+		queue.running = false;
+	}, [sameItemCheck]);
+
+	// AVPlay reads zero while a stream is still opening, and until a resume seek that waits for playback.
+	const reloadPositionTicks = useCallback(() => {
+		const ms = deferredResumeSeekRef.current ?? (avplayReadyRef.current ? avplayGetCurrentTime() : null);
+		return ms == null ? positionRef.current : Math.floor(ms * 10000);
+	}, []);
+
 	const reloadWithSubtitleIndex = useCallback(async (subIndex, burnedIn, isCurrent) => {
-		const currentPositionTicks = Math.floor(avplayGetCurrentTime() * 10000);
+		const currentPositionTicks = reloadPositionTicks();
 		const result = await playback.changeSubtitleStream(subIndex, isCurrent);
 		if (!isCurrent()) return;
-		// From here on the stream is the new one, whatever is chosen next.
 		burnInSubtitleRef.current = burnedIn;
 		// Nothing to open during a live reconnect, and its held retry has to stay.
 		if (!result?.url) return;
 		giveSwitchTime();
-		const sameItem = sameItemCheck();
-		await restartFromResult(result, currentPositionTicks, () => !sameItem());
-	}, [restartFromResult, sameItemCheck, giveSwitchTime]);
+		await restartFromResult(result, currentPositionTicks, () => !isCurrent());
+	}, [restartFromResult, giveSwitchTime, reloadPositionTicks]);
 
 	// ==============================
 	// Initialization
@@ -1366,6 +1397,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			const generation = ++loadGenerationRef.current;
 			const stillCurrent = () => generation === loadGenerationRef.current;
 			loadedItemRef.current = item;
+			switchQueueRef.current = newSwitchQueue();
 			setIsLoading(true);
 			setNextEpisode(null);
 			setIsSeeking(false);
@@ -2420,15 +2452,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		closeModal();
 	}, [startSleepTimer, closeModal]);
 
-	const applyAudioSelection = useCallback(async (index, shouldClose = true) => {
-		playingAudioRef.current ??= selectedAudioIndex;
-		setSelectedAudioIndex(index);
-		// Saved here rather than after the switch, because switching leaves by several
-		// routes and the choice was made either way.
-		saveAudioPref(item, index, audioStreams || []);
-		if (shouldClose) closeModal();
-		const isCurrent = sameItemCheck();
-
+	const switchAudio = useCallback(async (isCurrent, index) => {
 		try {
 			// AVPlay: try switching audio track natively first
 			if (playMethod !== playback.PlayMethod.Transcode && avplayReadyRef.current) {
@@ -2466,21 +2490,31 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				}
 			}
 
-			const currentMs = avplayGetCurrentTime();
-			const currentPositionTicks = Math.floor(currentMs * 10000);
+			const currentPositionTicks = reloadPositionTicks();
 
 			const result = await playback.changeAudioStream(index, currentPositionTicks, isCurrent);
 			if (result && isCurrent()) {
 				console.log('[Player] Switching audio track via stream reload for', playMethod, '- resuming from', currentPositionTicks);
 				giveSwitchTime();
+				playingAudioRef.current = index;
 				await restartFromResult(result, currentPositionTicks, () => !isCurrent());
-				if (isCurrent()) playingAudioRef.current = index;
 			}
 		} catch (err) {
 			console.error('[Player] Failed to change audio:', err);
-			if (isCurrent()) setSelectedAudioIndex((chosen) => (chosen === index ? playingAudioRef.current : chosen));
+			// A choice that waits keeps its check mark.
+			if (isCurrent() && !switchQueueRef.current.waiting.has('audio')) setSelectedAudioIndex(playingAudioRef.current);
 		}
-	}, [item, playMethod, closeModal, restartFromResult, audioStreams, selectedAudioIndex, settings, sameItemCheck, giveSwitchTime]);
+	}, [playMethod, restartFromResult, audioStreams, settings, giveSwitchTime, reloadPositionTicks]);
+
+	const applyAudioSelection = useCallback((index, shouldClose = true) => {
+		playingAudioRef.current ??= selectedAudioIndex;
+		setSelectedAudioIndex(index);
+		// Saved here rather than after the switch, because switching leaves by several
+		// routes and the choice was made either way.
+		saveAudioPref(item, index, audioStreams || []);
+		if (shouldClose) closeModal();
+		queueSwitch('audio', index);
+	}, [item, audioStreams, selectedAudioIndex, closeModal, queueSwitch]);
 
 	// Track selection - using data attributes to avoid arrow functions in JSX
 	const handleSelectAudio = useCallback((e) => {
@@ -2488,33 +2522,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (!isNaN(index)) applyAudioSelection(index);
 	}, [applyAudioSelection]);
 
-	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true) => {
-		clearSubtitleFetch();
-		// Saved first, because the viewer may leave before the track is there.
-		saveSubtitlePref(item, index, streamList || []);
+	const drawSubtitle = useCallback(async (index, stream, streamList, shouldClose) => {
 		const sameItem = sameItemCheck();
-		const choice = ++subtitleChoiceRef.current;
-		const isCurrent = () => sameItem() && choice === subtitleChoiceRef.current;
-		setSelectedSubtitleIndex(index);
-		const stream = index === -1 ? undefined : streamList.find((s) => s.index === index);
-
-		// The server bakes a burn in track into the video, so getting one in or out needs a fresh stream.
-		// Nothing on screen changes before it is there, so a refusal only has the check mark to put back.
-		const burnedIn = stream?.isBurnIn ? index : null;
-		if (burnedIn !== burnInSubtitleRef.current) {
-			try {
-				await reloadWithSubtitleIndex(index, burnedIn, isCurrent);
-			} catch (err) {
-				console.error('[Player] Subtitle reload failed:', err);
-				if (!isCurrent()) return;
-				setSelectedSubtitleIndex(playingSubtitleRef.current.index);
-				if (shouldClose) closeModal();
-				return;
-			}
-			if (!isCurrent()) return;
-		}
-
-		// A later choice that is still loading, or gets refused, leaves this one being drawn.
+		// Stays drawn until another track is, so a refused one changes nothing.
 		const drawn = {index};
 		playingSubtitleRef.current = drawn;
 		const isDrawn = () => sameItem() && drawn === playingSubtitleRef.current;
@@ -2619,7 +2629,39 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (shouldClose) {
 			closeModal();
 		}
-	}, [item, subtitleStreams, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch, sameItemCheck]);
+	}, [item, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, trackSubtitleFetch, sameItemCheck]);
+
+	const switchSubtitle = useCallback(async (isCurrent, index, streamList, shouldClose) => {
+		const stream = index === -1 ? undefined : streamList.find((s) => s.index === index);
+
+		// The server bakes a burn in track into the video, so getting one in or out needs a fresh stream.
+		// Nothing on screen changes before it is there, so a refusal only has the check mark to put back.
+		const burnedIn = stream?.isBurnIn ? index : null;
+		if (burnedIn !== burnInSubtitleRef.current) {
+			try {
+				await reloadWithSubtitleIndex(index, burnedIn, isCurrent);
+			} catch (err) {
+				console.error('[Player] Subtitle reload failed:', err);
+				if (!isCurrent()) return;
+				if (!switchQueueRef.current.waiting.has('subtitle')) setSelectedSubtitleIndex(playingSubtitleRef.current.index);
+				if (shouldClose) closeModal();
+				return;
+			}
+			if (!isCurrent()) return;
+		}
+		// Not awaited: fetching the text can take long and no later switch has to wait for it.
+		drawSubtitle(index, stream, streamList, shouldClose);
+	}, [closeModal, reloadWithSubtitleIndex, drawSubtitle]);
+
+	switchersRef.current = {audio: switchAudio, subtitle: switchSubtitle};
+
+	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true) => {
+		clearSubtitleFetch();
+		// Saved first, because the viewer may leave before the track is there.
+		saveSubtitlePref(item, index, streamList || []);
+		setSelectedSubtitleIndex(index);
+		await queueSwitch('subtitle', index, streamList, shouldClose);
+	}, [item, subtitleStreams, clearSubtitleFetch, queueSwitch]);
 
 	const handleSelectSubtitle = useCallback(async (e) => {
 		const index = parseInt(e.currentTarget.dataset.index, 10);

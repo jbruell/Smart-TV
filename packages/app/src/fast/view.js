@@ -652,10 +652,9 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			return {hints: [[['◀', '▶'], 'Change the time'], ['▼', 'Channels'], bouquet]};
 		}
 		setFocus(channelRows[state.live.channel].cells[cell.start], ink);
-		const now = programAt(state.programs, channel, state.now);
 		return {
 			hints: [
-				(now || bare) && ['OK', program && !running ? 'Watch this channel now' : 'Watch'],
+				['OK', cell.start > state.now ? 'Watch this channel now' : 'Watch'],
 				bouquet,
 				!bare && !state.live.channel && ['▲', 'Change the time']
 			]

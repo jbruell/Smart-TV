@@ -234,7 +234,9 @@ test('a live recovery keeps the chosen audio and the burned in subtitle', async 
 	mockPlayback.changeSubtitleStream.mockResolvedValue({...info, url: 'http://server/burned'});
 	await open({item: channel});
 	await act(async () => player.subtitle(4));
+	await settle(5000);
 	await act(async () => player.audio(2));
+	await settle(5000);
 	act(() => listener().oncurrentplaytime(1000));
 	const before = mockPlayback.getPlaybackInfo.mock.calls.length;
 	act(() => listener().onbufferingstart());
@@ -359,18 +361,87 @@ test('a burned in track stays removable when Off is refused after a newer choice
 	expect(mockPlayback.changeSubtitleStream.mock.calls[0][0]).toBe(-1);
 });
 
-test('Off while a burned in track loads keeps its stream away', async () => {
+test('Off right after a burn in choice keeps the film position and ends with no subtitle', async () => {
 	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams: burnIns});
-	const burned = later();
-	mockPlayback.changeSubtitleStream.mockReturnValue(burned.promise);
+	mockPlayback.changeSubtitleStream
+		.mockResolvedValueOnce({...info, url: 'http://server/burned'})
+		.mockResolvedValueOnce({...info, url: 'http://server/clean'});
 	await open();
+	const prepared = later();
+	mockVideo.avplayPrepare.mockReturnValueOnce(prepared.promise);
 	await choose('subtitle', 4);
+	// AVPlay has no position while it opens.
+	mockAv.ms = 0;
 	await choose('subtitle', -1);
-	const opened = mockVideo.avplayOpen.mock.calls.length;
-	await act(async () => burned.resolve({...info, url: 'http://server/burned'}));
-	await settle(5000);
-	expect(mockVideo.avplayOpen.mock.calls).toHaveLength(opened);
 	expect(player.state().subtitleIndex).toBe(-1);
+	expect(mockPlayback.changeSubtitleStream).toHaveBeenCalledTimes(1);
+	await act(async () => prepared.resolve());
+	await settle(5000);
+	expect(mockPlayback.changeSubtitleStream.mock.calls.map(([index]) => index)).toEqual([4, -1]);
+	expect(mockVideo.avplayOpen.mock.calls.slice(-1)[0][0]).toBe('http://server/clean');
+	expect(mockPlayback.reportStart.mock.calls.slice(-1)[0][0]).toBe(1000000000);
+	expect(player.state().subtitleIndex).toBe(-1);
+	mockAv.ms = 100000;
+});
+
+const threeStreams = [...audioStreams, {index: 3, codec: 'aac'}];
+const threeChoices = async () => {
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, audioStreams: threeStreams});
+	await open();
+	const first = later();
+	mockPlayback.changeAudioStream.mockReturnValueOnce(first.promise);
+	for (const index of [2, 3, 1]) await choose('audio', index);
+	await choose('audio', 3);
+	expect(player.state().audioIndex).toBe(3);
+	return first;
+};
+
+test('quick audio choices run one at a time and end with the last one', async () => {
+	const first = await threeChoices();
+	mockPlayback.changeAudioStream.mockResolvedValue({...info, url: 'http://server/last'});
+	await act(async () => first.resolve({...info, url: 'http://server/second'}));
+	await settle(5000);
+	expect(mockPlayback.changeAudioStream.mock.calls.map(([index]) => index)).toEqual([2, 3]);
+	expect(mockVideo.avplayOpen.mock.calls.slice(-1)[0][0]).toBe('http://server/last');
+	expect(player.state().audioIndex).toBe(3);
+});
+
+test('a refused first audio choice still runs the last one', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	const first = await threeChoices();
+	mockPlayback.changeAudioStream.mockResolvedValue({...info, url: 'http://server/last'});
+	await act(async () => first.reject(new Error('offline')));
+	await settle(5000);
+	expect(mockVideo.avplayOpen.mock.calls.slice(-1)[0][0]).toBe('http://server/last');
+	expect(player.state().audioIndex).toBe(3);
+});
+
+test('a choice that waits is dropped when the viewer leaves', async () => {
+	const view = await open();
+	const first = later();
+	mockPlayback.changeAudioStream.mockReturnValueOnce(first.promise);
+	await choose('audio', 2);
+	await choose('audio', 1);
+	await act(async () => player.back());
+	view.unmount();
+	await act(async () => first.resolve({...info, url: 'http://server/second'}));
+	await settle(40000);
+	expect(mockPlayback.changeAudioStream).toHaveBeenCalledTimes(1);
+});
+
+test('a switch that never answers does not block the next one, and stays away when it does', async () => {
+	await open();
+	const first = later();
+	mockPlayback.changeAudioStream.mockReturnValueOnce(first.promise).mockResolvedValue({...info, url: 'http://server/next'});
+	await choose('audio', 2);
+	await choose('audio', 1);
+	await settle(31000);
+	expect(mockPlayback.changeAudioStream).toHaveBeenCalledTimes(2);
+	const opened = mockVideo.avplayOpen.mock.calls.length;
+	await act(async () => first.resolve({...info, url: 'http://server/late'}));
+	await settle(1000);
+	expect(mockVideo.avplayOpen.mock.calls).toHaveLength(opened);
+	expect(player.state().audioIndex).toBe(1);
 });
 
 test('a start track that never maps does not show over Off', async () => {

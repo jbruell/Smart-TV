@@ -224,6 +224,7 @@ const createLines = (parent, view) => {
 		});
 		let y = 0;
 		let focusTop = 0;
+		let place = 0;
 		rows.forEach((row, i) => {
 			const [item] = row.items;
 			const heading = row.title.trim();
@@ -233,15 +234,20 @@ const createLines = (parent, view) => {
 			else if (!i) y += LINE.top;
 			if (near(i)) {
 				if (!drawn[i]) {
-					drawn[i] = {row, els: [buildLine(item)]};
+					const built = buildLine(item);
+					drawn[i] = {row, el: built, els: [built]};
 					if (heading) {
-						drawn[i].els.push(create(null, 'fast-choice-heading'));
-						setText(drawn[i].els[1], heading);
+						drawn[i].els.unshift(create(null, 'fast-choice-heading'));
+						setText(drawn[i].els[0], heading);
 					}
-					drawn[i].els.forEach((el) => list.appendChild(el));
 				}
-				setShift(drawn[i].els[0], 0, y);
-				if (heading) setShift(drawn[i].els[1], 0, start);
+				const {el, els} = drawn[i];
+				els.forEach((part) => {
+					const there = list.children[place++];
+					if (there !== part) list.insertBefore(part, there || null);
+				});
+				if (heading) setShift(els[0], 0, start);
+				setShift(el, 0, y);
 			}
 			if (i === at) {
 				focusTop = y;
@@ -249,7 +255,7 @@ const createLines = (parent, view) => {
 			} else y += item.pictured ? LINE.pictured : LINE.row;
 		});
 		setShift(list, 0, -Math.round(Math.min(Math.max(0, focusTop - (view - LINE.focus) * 0.42), Math.max(0, y - view + 110))));
-		return drawn[at]?.els[0];
+		return drawn[at]?.el;
 	};
 };
 

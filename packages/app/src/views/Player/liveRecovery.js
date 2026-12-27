@@ -26,8 +26,11 @@ const FIRST_FRAME_TIMEOUT_MS = 30000;
 const MID_STREAM_STALL_TIMEOUT_MS = 8000;
 
 // A player can fall behind for good while it still says it plays and never
-// buffers. A longer gap between reports means the app slept, not a slow player.
-const SLOW_WINDOW_MS = 15000;
+// buffers. One late report or clock correction slows only one slice, so a
+// healthy player never has three slow slices in a row. A longer gap between
+// reports means the app slept, not a slow player.
+const SPEED_SLICE_MS = 5000;
+const SLOW_SLICES = 3;
 const SLOW_RATE = 0.9;
 const REPORT_GAP_MS = 5000;
 
@@ -82,8 +85,11 @@ export const createLiveRecovery = ({
 	// Only a pause the viewer asked for tells a stall from a pause, since a video
 	// element that fails to open reads as paused too.
 	let viewerPaused = false;
-	// The first and the last report of the speed measurement under way.
+	// The first and the last report of the slice under way, and the slow slices before it.
 	let speedWindow = null;
+	// Set by a slow reopen until a slice runs at normal speed. Playing alone does
+	// not prove a slow player healthy.
+	let speedUnproven = false;
 
 	const actuallyPlaying = () => player.playing && !player.buffering;
 	// Short of a viewer pause, only buffering or no frame yet counts. Not playing
@@ -115,6 +121,7 @@ export const createLiveRecovery = ({
 		cancelProven();
 		attempts = 0;
 		lastAt = null;
+		speedUnproven = false;
 		cancelRetry();
 		setStatus(null);
 	};
@@ -133,7 +140,7 @@ export const createLiveRecovery = ({
 		const armedFor = intent;
 		provenTimer = setTimer(() => {
 			provenTimer = null;
-			if (armedFor !== intent || inFlight || !actuallyPlaying()) return;
+			if (armedFor !== intent || inFlight || speedUnproven || !actuallyPlaying()) return;
 			log(`Live recovery: playing for ${PROVEN_AFTER_MS / 1000}s after attempt ${attempts}, budget restored`);
 			attempts = 0;
 			lastAt = null;
@@ -215,25 +222,26 @@ export const createLiveRecovery = ({
 		const ms = Number(position ?? NaN);
 		if (!Number.isFinite(ms)) return;
 		const report = {at: now(), ms};
-		const {start, last} = speedWindow || {};
+		const {start, last, slow} = speedWindow || {};
 		if (!last || Math.abs(report.at - last.at) > REPORT_GAP_MS || ms < last.ms) {
-			speedWindow = {start: report, last: report};
+			speedWindow = {start: report, last: report, slow: 0};
 			return;
 		}
 		speedWindow.last = report;
 		const elapsed = report.at - start.at;
-		if (elapsed < SLOW_WINDOW_MS) return;
+		if (elapsed < SPEED_SLICE_MS) return;
 		const rate = (ms - start.ms) / elapsed;
-		if (rate >= SLOW_RATE) {
-			speedWindow = {start: report, last: report};
-			return;
-		}
+		const slowSlices = rate < SLOW_RATE ? slow + 1 : 0;
+		speedWindow = {start: report, last: report, slow: slowSlices};
+		if (!slowSlices) speedUnproven = false;
+		if (slowSlices < SLOW_SLICES) return;
 		// A slow player still reports playing, which would restore the budget and
-		// drop a held retry. So the window stays open until the gap is over.
+		// drop a held retry. So it is measured on until the gap is over.
 		cancelProven();
 		if (gapLeft() > 0) return;
 		speedWindow = null;
 		log(`Live speed: the player ran at ${rate.toFixed(2)} of the clock, recovering`);
+		speedUnproven = true;
 		recover('slow');
 	};
 

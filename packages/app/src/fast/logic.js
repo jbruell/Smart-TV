@@ -1433,9 +1433,16 @@ export const bouquetOf = ({lineups: all, over}) => {
 };
 const holderOf = (state, channel) => [bouquetOf(state), ...state.lineups].find(({channels}) => channels.some(({Id}) => Id === channel.Id));
 
-// What the player says about itself. `list` is the open list, `pick` the event or channel in focus and `at` its place.
+// A film bar stays while the film is paused.
+export const showBar = (state) => {
+	const {over} = state;
+	over.barUntil = !over.live && over.paused ? Infinity : state.now + BAR_MS;
+};
+const MENUS = ['panel', 'episodes'];
+
+// What the player says about itself. `list` is the open list, `pick` the row in focus and `at` its place.
 // `left` is the last event that the viewer left for another channel.
-export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls, lineup}) => {
+export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls, lineup, ...video}) => {
 	const over = state.over = state.over || {list: '', pick: null, at: 0, bouquet: state.bouquet, typed: '', left: null, before: null, barUntil: 0};
 	const changed = item?.Id !== over.item?.Id;
 	if (changed && over.live) {
@@ -1447,13 +1454,48 @@ export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls
 	}
 	// After a failed start the player is back in its old lineup.
 	over.bouquet = bouquetNames.get(lineup) || over.bouquet;
-	if (isLiveTV && (changed || (paused && !over.paused))) over.barUntil = state.now + BAR_MS;
-	Object.assign(over, {item, live: isLiveTV, paused, busy, controls});
+	const paces = paused && !over.paused;
+	const shows = isLiveTV ? changed || paces : changed || paces || (over.paused && !paused) || (over.loading && !video.loading);
+	Object.assign(over, video, {item, live: isLiveTV, paused, busy, controls, built: null});
+	if (shows) showBar(state);
 	if (busy) Object.assign(over, {list: '', typed: ''});
+	else if ((changed || video.failed) && MENUS.includes(over.list)) over.list = '';
+};
+
+const trackName = ({displayTitle, language}, i) => displayTitle || language || `Track ${i + 1}`;
+const panelRows = ({isEpisode, next, subtitles = [], subtitleIndex, audio = [], audioIndex}) => {
+	const entry = (id, name, more) => line('panel', id, name, more);
+	const tracks = (type, list, chosen) => list.map((track, i) =>
+		entry(`${type}:${track.index}`, trackName(track, i), {type, index: track.index, checked: track.index === chosen}));
+	return [
+		...(isEpisode ? oneByOne('Episode', [
+			...(next ? [entry('next', 'Next episode', {value: next.Name})] : []),
+			entry('all', 'All episodes')
+		]) : []),
+		...oneByOne('Subtitles', [
+			entry('subtitle:-1', 'Off', {type: 'subtitle', index: -1, checked: subtitleIndex === -1}),
+			...tracks('subtitle', subtitles, subtitleIndex)
+		]),
+		...oneByOne('Audio', tracks('audio', audio, audioIndex)),
+		...oneByOne(' ', [entry('more', 'More')])
+	];
+};
+const seasonRows = ({item, episodes}) => {
+	const list = (episodes || []).map(parseEpisode);
+	return oneByOne(list.length ? seasonName(list[0].season) : '', list.map(({id, title, number, min, raw}) =>
+		line('episode', id, title, {number, value: min ? `${min} min` : '', checked: id === item.Id, raw})));
 };
 
 export const overRows = (state) => {
 	const {over, now} = state;
+	// The same row objects until the player says something new, so the page keeps its lines.
+	if (MENUS.includes(over.list)) {
+		if (over.built?.list !== over.list) {
+			const rows = (over.list === 'panel' ? panelRows : seasonRows)(over);
+			over.built = {list: over.list, rows: rows.map((row) => ({...row, id: row.items[0].id}))};
+		}
+		return over.built.rows;
+	}
 	if (over.list === 'channels') {
 		return bouquetOf(state).channels.map((channel) => ({id: channel.Id, channel, program: programAt(state.programs, channel, now)}));
 	}
@@ -1474,14 +1516,15 @@ export const overFocus = (state, rows) => {
 	let at = pick ? rows.findIndex(({id}) => id === pick.id) : -1;
 	if (at < 0 && pick?.event) at = rows.findIndex(({event}) => sameEvent(event, pick.event));
 	over.at = at < 0 ? clamp(over.at, rows.length) : at;
-	over.pick = rows[over.at] || null;
+	// The focus waits for a list that is still to load.
+	if (rows.length) over.pick = rows[over.at];
 	return over.at;
 };
-// The live bar tells about the channel on the screen.
+// The bar tells about the channel or the film on the screen.
 export const barOf = (state) => {
 	const {over, now} = state;
-	if (!over.live || over.list || over.busy || over.controls || now >= over.barUntil) return null;
-	return {channel: over.item, program: programAt(state.programs, over.item, now)};
+	if (over.list || over.busy || over.controls || over.failed || now >= over.barUntil) return null;
+	return over.live ? {channel: over.item, program: programAt(state.programs, over.item, now)} : {film: over.item};
 };
 
 const openList = (state, list, pick = null) => {
@@ -1506,8 +1549,36 @@ const watch = (state, channel) => {
 	return {type: 'channel', channel, lineup: (bouquet || state).channels};
 };
 
+const chooseRow = (state, {id, type, index, checked, raw}) => {
+	const {over} = state;
+	if (id === 'all') {
+		openList(state, 'episodes', {id: over.item.Id});
+		return {type: 'episodes'};
+	}
+	over.list = '';
+	if (!over.live) showBar(state);
+	if (raw) return raw.Id === over.item.Id ? null : {type: 'episode', item: raw};
+	if (id === 'next') return {type: 'next'};
+	if (id === 'more') return {type: 'controls'};
+	return checked ? null : {type, index};
+};
+const menuKey = (state, name) => {
+	const {over} = state;
+	const rows = overRows(state);
+	const row = rows[overFocus(state, rows)];
+	if (name === 'RED') return openNow(state);
+	if (name === 'RETURN') {
+		if (over.list === 'episodes') return openList(state, 'panel', {id: 'all'});
+		over.list = '';
+	} else if ((name === 'UP' || name === 'DOWN') && row) over.pick = rows[clamp(over.at + (name === 'UP' ? -1 : 1), rows.length)];
+	else if (name === 'OK' && row) return chooseRow(state, row.items[0]);
+	return null;
+};
+
 const listKey = (state, name) => {
 	const {over} = state;
+	// Media keys have no name and stay with the player.
+	if (MENUS.includes(over.list)) return name ? menuKey(state, name) : undefined;
 	const channels = over.list === 'channels';
 	const rows = overRows(state);
 	const row = rows[overFocus(state, rows)];
@@ -1543,6 +1614,22 @@ const typeNumber = (state, digit) => {
 	return fitting.length === 1 && String(fitting[0].ChannelNumber) === typed ? takeNumber(state) : null;
 };
 
+const filmKey = (state, name) => {
+	const {over} = state;
+	if (over.controls || over.failed) return undefined;
+	if (name === 'RETURN') {
+		if (!barOf(state)) return undefined;
+		over.barUntil = 0;
+		return null;
+	}
+	if (name === 'UP') return openNow(state);
+	if (name === 'DOWN') return openList(state, 'panel');
+	if (name === 'OK') return {type: 'pause'};
+	if (name !== 'LEFT' && name !== 'RIGHT') return undefined;
+	showBar(state);
+	return {type: 'skip', direction: name === 'LEFT' ? -1 : 1};
+};
+
 // Undefined leaves the key to the player. Null means that nothing is left to do.
 export const overKey = (state, name) => {
 	const {over} = state;
@@ -1550,7 +1637,7 @@ export const overKey = (state, name) => {
 	state.message = '';
 	if (over.list) return listKey(state, name);
 	if (name === 'RED') return openNow(state);
-	if (!over.live) return undefined;
+	if (!over.live) return filmKey(state, name);
 	if (/^\d$/.test(name)) return typeNumber(state, name);
 	const {typed} = over;
 	over.typed = '';
@@ -1563,5 +1650,6 @@ export const overKey = (state, name) => {
 	if (over.controls) return undefined;
 	if (name === 'UP') return openNow(state);
 	if (name === 'LEFT') return openChannels(state);
-	return {DOWN: {type: 'controls'}, OK: {type: 'pause'}}[name];
+	if (name === 'DOWN') return over.failed ? null : openList(state, 'panel');
+	return name === 'OK' ? {type: 'pause'} : undefined;
 };

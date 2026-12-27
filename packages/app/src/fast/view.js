@@ -147,6 +147,13 @@ const seasonCount = ({episodes = []} = {}) =>
 const DOT = '  ·  ';
 const joined = (facts) => facts.filter(Boolean).join(DOT);
 
+const timeOf = (seconds) => {
+	const all = Math.max(0, Math.floor(seconds || 0));
+	const [h, m, s] = [Math.floor(all / 3600), Math.floor(all / 60) % 60, all % 60];
+	const two = (n) => String(n).padStart(2, '0');
+	return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+};
+
 // The title that a card stands for.
 const titleAt = (row, column) => {
 	const item = row?.items[column];
@@ -197,11 +204,12 @@ const appendThumb = (parent, sport) => {
 	if (!picture) setText(el, sport ? LETTER[sport] || sport.charAt(0) : '+');
 };
 
-const buildLine = ({name, detail, value, checked, pictured, sport, hook, key}) => {
+const buildLine = ({name, detail, value, checked, pictured, sport, hook, key, number}) => {
 	const el = create(null, ['fast-choice', pictured && 'fast-pictured', detail && 'fast-tall'].filter(Boolean).join(' '));
 	el.setAttribute(`data-${hook}`, key);
 	setFlag(el, 'data-checked', checked);
 	if (pictured) appendThumb(el, sport);
+	if (number !== undefined) setText(create(el, 'fast-choice-number', 'i'), String(number));
 	const text = create(el, 'fast-choice-text');
 	setText(create(text, '', 'span'), name);
 	if (detail) setText(create(text, '', 'small'), detail);
@@ -534,11 +542,12 @@ export const createOver = () => {
 	const list = create(box);
 	const keep = createKeeper(list);
 	const empty = create(panel, 'fast-label fast-over-empty');
+	const choices = create(panel, 'fast-choices');
+	const drawChoices = createLines(choices, CHOICE_VIEW);
 	const hint = create(panel, 'fast-hint');
 	let shade = null;
 
 	const bar = create(null, 'fast-over-bar');
-	bar.setAttribute('data-live-bar', '');
 	const logo = create(bar, 'fast-over-logo');
 	const name = create(bar, 'fast-over-title');
 	const line = create(bar, 'fast-over-line');
@@ -587,7 +596,47 @@ export const createOver = () => {
 		drawHint(hint, [['OK', 'Watch'], [CHANNEL_KEYS, 'Bouquet'], ['RETURN', 'Close']]);
 		return color;
 	};
-	const drawBar = ({channel, program}, {over, now}) => {
+	const drawTimes = ({seconds, length}) => {
+		setText(from, timeOf(seconds));
+		setText(until, timeOf(length));
+		const width = `${length ? Math.min(100, seconds / length * 100).toFixed(2) : 0}%`;
+		if (done.style.width !== width) done.style.width = width;
+	};
+	const drawFilm = (film, over) => {
+		const episode = film.Type === 'Episode';
+		const min = Math.floor((film.RunTimeTicks || 0) / 600000000);
+		setText(name, (episode && film.SeriesName) || film.Name || '');
+		setText(line, episode
+			? `${placeOf({season: film.ParentIndexNumber ?? 1, number: film.IndexNumber})}: ${film.Name}`
+			: joined([film.ProductionYear && String(film.ProductionYear), min && duration(min)]));
+		setShown(times, true);
+		drawTimes(over);
+		drawHint(barHint, [
+			['OK', over.paused ? 'Play' : 'Pause'], ['◀ ▶', `Skip ${over.seekStep} s`],
+			['▼', over.isEpisode ? 'Episodes, subtitles' : 'Subtitles, audio'], ['RED', 'Now'], ['RETURN', 'Leave']
+		]);
+	};
+	const drawMenu = (state, rows, at) => {
+		const {list: open, episodes, episodesFailed} = state.over;
+		let missing = '';
+		if (open === 'episodes' && !rows.length) {
+			if (episodesFailed) missing = 'The episodes did not load';
+			else missing = episodes ? 'No episodes' : 'Loading';
+		}
+		setText(empty, missing);
+		const [color, ink] = NEUTRAL;
+		setFocus(drawChoices(rows, at) || null, ink);
+		drawHint(hint, open === 'panel' ? [['OK', 'Choose'], ['RETURN', 'Close']] : [['OK', 'Play'], ['RETURN', 'Back']]);
+		return color;
+	};
+	const drawBar = ({channel, program, film}, {over, now}) => {
+		setFlag(bar, 'data-live-bar', !film);
+		setFlag(bar, 'data-film-bar', film);
+		setShown(logo, !film);
+		if (film) {
+			drawFilm(film, over);
+			return;
+		}
 		if (logoOf !== channel.Id) {
 			logoOf = channel.Id;
 			logo.textContent = '';
@@ -613,20 +662,29 @@ export const createOver = () => {
 			attach(panel, Boolean(over.list));
 			if (over.list) {
 				panel.setAttribute('data-over', over.list);
-				setText(title, over.list === 'now' ? 'Now' : bouquetOf(state).name);
+				const menu = over.list === 'panel' || over.list === 'episodes';
+				setText(title, menu ? '' : over.list === 'now' ? 'Now' : bouquetOf(state).name);
+				setShown(box, !menu);
+				setShown(choices, menu);
+				if (!menu) drawChoices([], 0);
 				const rows = overRows(state);
-				const color = (over.list === 'now' ? drawNow : drawChannels)(state, rows, overFocus(state, rows));
+				const drawList = menu ? drawMenu : over.list === 'now' ? drawNow : drawChannels;
+				const color = drawList(state, rows, overFocus(state, rows));
 				if (shade !== color) panel.style.background = `rgba(${shade = color},.96)`;
 			}
 			const shown = barOf(state);
 			attach(bar, Boolean(shown));
 			if (shown) drawBar(shown, state);
-			attach(pause, Boolean(over.live && over.paused && !over.list && !over.busy && !over.controls));
+			attach(pause, Boolean(over.paused && !over.list && !over.busy && !over.controls));
 			attach(number, Boolean(over.typed));
 			if (over.typed) setText(number, `Channel ${over.typed}`);
 			drawNotice(state);
 		},
 		message,
+		// Called twice a second, so it writes only the times of a film bar that is in the page.
+		moved: (video) => {
+			if (bar.parentNode && !video.live) drawTimes(video);
+		},
 		destroy: () => {
 			message('');
 			document.body.removeChild(layer);

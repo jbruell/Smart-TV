@@ -122,3 +122,18 @@ test('without the check the last answer becomes the session, as before', async (
 	expect(api.closeLiveStream.mock.calls).toEqual([['live-b']]);
 	expect(playback.getCurrentSession().itemId).toBe('c');
 });
+
+test.each([
+	['audio', (isCurrent) => playback.changeAudioStream(2, 0, isCurrent)],
+	['subtitle', (isCurrent) => playback.changeSubtitleStream(2, isCurrent)]
+])('a late %s switch after leaving closes its stream and does not become the session', async (name, change) => {
+	const loading = ask(channel('b'));
+	await answer('b');
+	await loading;
+	delete answers.b;
+	const switching = change(() => false);
+	await answer('b');
+	await switching;
+	expect(api.closeLiveStream.mock.calls).toEqual([['live-b']]);
+	expect(playback.getCurrentSession().playSessionId).toBe('session-b');
+});

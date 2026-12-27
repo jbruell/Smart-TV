@@ -1,4 +1,4 @@
-const mockStore = {settings: null};
+const mockStore = {settings: null, save: null};
 const mockAccounts = {active: null, all: []};
 const mockApi = {
 	getUserConfiguration: jest.fn(), getLiveTvChannels: jest.fn(), getLiveTvPrograms: jest.fn(), getItems: jest.fn(),
@@ -9,7 +9,8 @@ const mockPins = {server: null};
 const mockRatings = {list: []};
 
 jest.mock('../services/storage', () => ({
-	initStorage: () => Promise.resolve(), getFromStorage: (key) => Promise.resolve(key === 'settings' ? mockStore.settings : null)
+	initStorage: () => Promise.resolve(), getFromStorage: (key) => Promise.resolve(key === 'settings' ? mockStore.settings : null),
+	saveToStorage: (key, value) => mockStore.save(key, value)
 }));
 jest.mock('../services/multiServerManager', () => ({
 	getActiveServer: () => Promise.resolve(mockAccounts.active), getAllServersArray: () => Promise.resolve(mockAccounts.all)
@@ -27,7 +28,7 @@ jest.mock('../utils/signInPin', () => ({
 	refreshSignInPin: (record) => Promise.resolve(mockPins.server || record)
 }));
 
-const {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession} = require('./session');
+const {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession, saveSettings} = require('./session');
 
 const account = (userId, extra) => ({
 	serverId: 's1', url: 'http://server', userId, accessToken: `token-${userId}`, serverType: 'jellyfin', ...extra
@@ -37,6 +38,10 @@ const user = (Policy = {}) => ({Id: 'u1', Policy});
 beforeEach(() => {
 	jest.spyOn(console, 'warn').mockImplementation(() => {});
 	mockStore.settings = {};
+	mockStore.save = jest.fn(async (key, value) => {
+		mockStore.settings = value;
+		return true;
+	});
 	mockAccounts.active = account('u1');
 	mockAccounts.all = [account('u1'), account('u2')];
 	mockPins.server = null;
@@ -231,4 +236,27 @@ test('the guide of the full app still asks for the overview only', async () => {
 	await real.api.getLiveTvPrograms(['c1'], new Date(0), new Date(1), {fields: 'Overview,Genres'});
 	const fields = fetched.filter((url) => url.includes('/LiveTv/Programs')).map((url) => decodeURIComponent(url).match(/Fields=([^&]*)/)[1]);
 	expect(fields).toEqual(['Overview', 'Overview,Genres']);
+});
+
+describe('saveSettings', () => {
+	test('saves one after the other over the newest settings and marks what changed', async () => {
+		mockStore.settings = {unknown: 7, seekStep: 10};
+		const [, last] = await Promise.all([saveSettings({seekStep: 20}), saveSettings({fastNotice: false}), saveSettings({seekStep: 5})]);
+		expect(last).toEqual({unknown: 7, seekStep: 20, fastNotice: false, fastUnsynced: ['seekStep', 'fastNotice']});
+		expect(mockStore.settings).toEqual({unknown: 7, seekStep: 5, fastNotice: false, fastUnsynced: ['seekStep', 'fastNotice']});
+	});
+
+	test('a failed read writes nothing, a failed write is an error, and the next save works', async () => {
+		mockStore.settings = {seekStep: 10};
+		await restoreSession();
+		for (const broken of [null, '{"seekStep":']) {
+			mockStore.settings = broken;
+			await expect(saveSettings({seekStep: 20})).rejects.toThrow();
+		}
+		expect(mockStore.save).not.toHaveBeenCalled();
+		mockStore.settings = {seekStep: 10};
+		mockStore.save.mockResolvedValueOnce(false);
+		await expect(saveSettings({seekStep: 20})).rejects.toThrow();
+		expect(await saveSettings({seekStep: 30})).toMatchObject({seekStep: 30});
+	});
 });

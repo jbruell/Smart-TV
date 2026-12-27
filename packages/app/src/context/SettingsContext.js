@@ -585,6 +585,12 @@ const queueProfilePush = (updated, credsRef, keys) => {
 	pushTimer = setTimeout(flushProfilePush, PUSH_DEBOUNCE_MS);
 };
 
+// The fast page saves without a push. Marked here, its changes go out and the next pull leaves them alone.
+export const queueFastChanges = (stored, credsRef, current) => {
+	const keys = (stored?.fastUnsynced || []).filter((key) => SYNCABLE_KEYS.includes(key));
+	if (keys.length > 0) queueProfilePush({...current, ...stored}, credsRef, keys);
+};
+
 // Exported so tests can drive the queue without a provider.
 export const __pushQueue = {
 	queue: queueProfilePush,
@@ -1201,6 +1207,15 @@ export function SettingsProvider({children}) {
 		syncOnLoginRef.current[key] = true;
 		holdPushesForLoginSync = true;
 		try {
+			const stored = await getFromStorage('settings');
+			if (stored?.fastUnsynced?.length) {
+				queueFastChanges(stored, serverCredsRef, settingsRef.current);
+				await flushSettingsPush();
+				// What the server did not take is sent again at the next login.
+				if (!stored.fastUnsynced.some((name) => unpushedKeys.has(name))) updateSetting('fastUnsynced', []);
+				// A pull that already runs can still bring the old values, so they stay marked.
+				queueFastChanges(stored, serverCredsRef, settingsRef.current);
+			}
 			if (await isServerSyncInitialized(serverUrl)) {
 				if (settingsRef.current.useMoonfinPlugin) {
 					await syncFromServer(serverUrl, token);

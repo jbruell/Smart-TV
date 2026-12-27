@@ -1,6 +1,7 @@
 import {
-	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, eventFocus, findEvents, focusOf, jumps, key, lineups, movieById, movieRows,
-	parseEpisode, parseMovie, parseProgram, pickEpisode, rowsOf, sectionOf, selectedCell, selectedChannel, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
+	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, dueNotice, eventFocus, findEvents, focusOf, jumps, key, lineups, movieById,
+	movieRows, nextEventOf, noticeText, parseEpisode, parseMovie, parseProgram, pickEpisode, removeFollow, rowsOf, sectionOf, selectedCell,
+	selectedChannel, setFollow, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
 } from './logic';
 
 const MIN = 60000;
@@ -109,7 +110,7 @@ const EVENTS = {
 };
 const withEvents = (extra) => createState({now: NOW, channels: EVENT_CHANNELS, programs: EVENTS, ...extra});
 const titles = (events) => events.map((entry) => entry.title);
-const tileOf = (state) => boardOf(state).tiles[eventFocus(state)].event.title;
+const tileOf = (state) => (boardOf(state).tiles[eventFocus(state)] || boardOf(state).choose).event.title;
 
 describe('now', () => {
 	test('followed events come first, then followed replays or live, then the other live sport', () => {
@@ -144,10 +145,12 @@ describe('now', () => {
 		press(state, 'RIGHT');
 		expect(tileOf(state)).toBe('Snooker Open');
 		press(state, 'RIGHT');
+		expect(state.pick.id).toBe('sports');
+		press(state, 'UP');
 		expect(tileOf(state)).toBe('C – D');
 		press(state, 'UP');
 		expect(tileOf(state)).toBe('E – F');
-		press(state, 'DOWN DOWN DOWN');
+		press(state, 'DOWN');
 		expect(tileOf(state)).toBe('C – D');
 		press(state, 'LEFT');
 		expect(tileOf(state)).toBe('Crystal Palace – FC Arsenal');
@@ -266,7 +269,7 @@ describe('page keys', () => {
 		expect(state.page).toBe('movies');
 	});
 
-	test('BLUE opens TV Shows and from there Anime, 0 opens Search and from there the settings', () => {
+	test('BLUE opens TV Shows and from there Anime, 0 opens Search and from there the settings and back', () => {
 		const state = stateWith({shows: SHOWS, anime: ANIME});
 		const seen = ['BLUE', 'BLUE', 'BLUE', '0', 'BLUE', 'CHDN', 'BLUE'].map((name) => {
 			expect(key(state, name)).toBeNull();
@@ -277,7 +280,9 @@ describe('page keys', () => {
 		expect(state).toMatchObject({page: 'title', library: 'shows'});
 		press(state, 'BLUE');
 		expect(state).toMatchObject({page: 'anime', message: ''});
-		expect(press(state, '0 0')).toEqual({type: 'settings'});
+		expect(press(state, '0 0')).toBeNull();
+		expect(state.page).toBe('settings');
+		press(state, '0');
 		expect(state.page).toBe('search');
 	});
 
@@ -864,7 +869,7 @@ describe('search', () => {
 			movies: many.map((i) => movie(`x${i}`, `Brave ${i}`)), actors: many.map((i) => ({id: `p${i}`, name: 'Brad', count: 1})),
 			programs: {c1: many.map((i) => program(`Brave ${i}`, i, i + 1))}
 		});
-		expect(rowsOf(state).slice(1).map((entry) => entry.items.length)).toEqual([14, 8, 10]);
+		expect(rowsOf(state).slice(1).map((entry) => entry.items.length)).toEqual([14, 1, 8, 10]);
 	});
 
 	test('OK opens a title or a person, and RETURN comes back to the same card', () => {
@@ -899,5 +904,47 @@ describe('search', () => {
 		state.now += 101 * MIN;
 		changeGuide(state);
 		expect(focusOf(state)).toMatchObject({column: 1, item: {id: 'Bravissimo@500'}});
+	});
+});
+
+describe('the follow list', () => {
+	const team = {v: 'A', sp: 'Handball', k: 'team', p: 3};
+
+	test('a new level moves the entry to the end and never doubles it', () => {
+		const snooker = {v: 'Snooker', sp: 'Snooker', k: 'sport', p: 2};
+		expect(setFollow([team, snooker], {v: 'A', sp: 'Handball', k: 'team'}, 1)).toEqual([snooker, {...team, p: 1}]);
+		expect(removeFollow([team, snooker], {...team, p: 1})).toEqual([snooker]);
+		expect(removeFollow([team], {...team, sp: 'Football'})).toEqual([team]);
+	});
+
+	test('in one level a team comes before a competition and that before a sport, then the order of the list', () => {
+		const follow = [
+			{v: 'Snooker', sp: 'Snooker', k: 'sport', p: 2}, {v: 'NFL', sp: 'American football', lg: 'NFL', k: 'league', p: 2},
+			{v: 'Handball', sp: 'Handball', k: 'sport', p: 2}, {v: 'FC Arsenal', sp: 'Football', k: 'team', p: 2}
+		];
+		const programs = {...EVENTS, e1: [event('Live Snooker: Cup', -20, 100)]};
+		expect(titles(findEvents(EVENT_CHANNELS, programs, follow, NOW).on)).toEqual([
+			'Crystal Palace – FC Arsenal', 'G – H', 'Snooker Cup', 'A – B'
+		]);
+	});
+
+	test('the next event of an entry is the live one, then one on TV, then the first that comes', () => {
+		const state = withEvents();
+		expect(nextEventOf(state, team).title).toBe('A – B');
+		expect(nextEventOf(state, {v: 'Snooker', sp: 'Snooker', k: 'sport'}).title).toBe('Snooker Open');
+		expect(nextEventOf(state, {v: 'NHL', sp: 'Ice hockey', k: 'league'}).title).toBe('I – J');
+		expect(nextEventOf(state, {v: 'Darts', sp: 'Darts', k: 'sport'})).toBeNull();
+	});
+
+	test('several events that start together are one notice with the best one', () => {
+		const follow = [{v: 'Tennis', sp: 'Tennis', k: 'sport', p: 3}, {v: 'I', sp: 'Ice hockey', k: 'team', p: 3}];
+		const programs = {e0: [event('Live Tennis: E - F', 5, 60)], e1: [event('Live NHL: I @ J', 5, 90)]};
+		const state = createState({now: NOW, channels: EVENT_CHANNELS, programs, follow});
+		expect(dueNotice(state)).toBeNull();
+		state.now += 6 * MIN;
+		expect(dueNotice(state)).toMatchObject({event: {title: 'I – J'}, more: 1, until: NOW + 6 * MIN + 10000});
+		expect(noticeText(state)).toBe('I has started, and 1 more');
+		changeGuide(state, {programs: {...programs}});
+		expect(dueNotice(state)).toBeNull();
 	});
 });

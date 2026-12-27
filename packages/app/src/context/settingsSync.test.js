@@ -13,7 +13,7 @@ jest.mock('../services/seerrApi', () => ({saveMoonfinProfile: jest.fn(() => Prom
 
 import {saveMoonfinProfile} from '../services/seerrApi';
 import {
-	SYNCABLE_KEYS, SYNC_PROFILES, __pushQueue, activeSyncProfile, defaultSettings, flushSettingsPush,
+	SYNCABLE_KEYS, SYNC_PROFILES, __pushQueue, activeSyncProfile, defaultSettings, flushSettingsPush, queueFastChanges,
 	localToProfile, migrateKeyboardStyle, profileToLocal, resolveFromEnvelope, sameSyncedValue
 } from './SettingsContext';
 import {__resetHomeLayoutPassthrough, homeRowsFromProfile} from '../utils/homeLayout';
@@ -838,6 +838,14 @@ describe('the profile push queue', () => {
 			['tv', {themeMusicEnabled: true}, 'http://server', 'token'],
 			['global', {navbarPosition: 'left'}, 'http://server', 'token']
 		]);
+	});
+
+	test('the changes of the fast page go out, but not the settings of this TV alone', async () => {
+		queueFastChanges({subtitleMode: 'always', seekStep: 20, fastNotice: false, fastUnsynced: ['subtitleMode', 'seekStep', 'fastNotice']},
+			creds, settingsFor('desktop', {subtitleMode: 'none'}));
+		await flushSettingsPush();
+
+		expect(saveMoonfinProfile.mock.calls).toEqual([['desktop', {subtitleMode: 'always'}, 'http://server', 'token']]);
 	});
 
 	test('a queued change never rides along to another profile, even without a hand over', () => {

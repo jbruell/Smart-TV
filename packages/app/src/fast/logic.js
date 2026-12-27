@@ -7,6 +7,8 @@ const HALF_HOUR = 30 * MIN;
 export const WINDOW_MS = 210 * MIN;
 export const GUIDE_MS = 36 * 60 * MIN;
 const EXIT_MS = 3000;
+const NOTICE_MS = 10000;
+const NOTICE_LATE_MS = 10 * MIN;
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
 export const PAGES = ['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings'];
 const PAGE_KEYS = {RED: 'now', GREEN: 'live', YELLOW: 'movies', EXIT: 'live', GUIDE: 'live'};
@@ -24,6 +26,12 @@ export const FOLLOW = [
 	{v: 'NFL', sp: 'American football', lg: 'NFL', k: 'league', p: 1}
 ];
 
+const LEVELS = [
+	{p: 3, name: 'Must see', detail: 'First in Now, and a notice when it starts'},
+	{p: 2, name: 'Interested', detail: 'In Now, below “Must see”'},
+	{p: 1, name: 'If nothing else is on', detail: 'In Now, below the others'}
+];
+
 const plainText = (text) => (text || '').replace(/\s+/g, ' ').trim();
 const two = (n) => String(n).padStart(2, '0');
 export const clock = (ms) => {
@@ -39,6 +47,13 @@ export const dayName = (ms, now) => {
 	if (ms < timeOn(now, 1)) return 'Today';
 	return ms < timeOn(now, 2) ? 'Tomorrow' : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(ms).getDay()];
 };
+
+export const startLabel = (start, now) => {
+	if (start < timeOn(now, 1)) return clock(start);
+	if (start < timeOn(now, 1, 6)) return `tonight ${clock(start)}`;
+	return `${dayName(start, now).toLowerCase()} ${clock(start)}`;
+};
+export const countOf = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 
 // ---- guide ----
 
@@ -143,15 +158,20 @@ export const lineups = (channels, programs, now) => {
 const sameEvent = (a, b) => a.sport === b.sport && a.title === b.title && Math.abs(a.start - b.start) < 40 * MIN;
 const todayEnds = (now) => timeOn(now, 1, 6);
 
+const fitOf = (entry, event) => {
+	if (entry.sp !== event.sport) return 0;
+	if (entry.k === 'sport') return 1;
+	return entry.k === 'league' ? event.league === entry.v && 2 : event.teams.includes(entry.v) && 3;
+};
 // The best follow that fits: its level first, then team before competition before sport.
 const followOf = (follow, event) => follow.reduce((best, entry, index) => {
-	if (entry.sp !== event.sport) return best;
-	const fit = entry.k === 'sport' ? 1 : entry.k === 'league' ? event.league === entry.v && 2 : event.teams.includes(entry.v) && 3;
+	const fit = fitOf(entry, event);
 	const score = fit && entry.p * 10 + fit;
 	return score && (!best || score > best.score) ? {score, index} : best;
 }, null);
 
-export const findEvents = (channels, programs, follow, now) => {
+// `first` is the earliest start of an event that runs on several channels.
+const collectEvents = (channels, programs, now) => {
 	const found = [];
 	const shownOn = [];
 	// The running ones first, so an event is named after a channel that shows it now.
@@ -160,16 +180,20 @@ export const findEvents = (channels, programs, follow, now) => {
 		// A coming Live programme stays apart from a running replay, which may show nothing.
 		const at = found.findIndex((event) => sameEvent(event, program) && (running || !program.live || event.live || event.start > now));
 		if (at < 0) {
-			found.push({...program, channel, count: 1});
+			found.push({...program, channel, count: 1, first: program.start});
 			shownOn.push([channel.Id]);
 			return;
 		}
 		if (!shownOn[at].includes(channel.Id)) shownOn[at].push(channel.Id);
 		// A channel that says Live names the event, not one that may show a replay.
 		const better = program.live && !found[at].live;
-		found[at] = {...(better ? {...program, channel} : found[at]), count: shownOn[at].length};
+		found[at] = {...(better ? {...program, channel} : found[at]), count: shownOn[at].length, first: Math.min(found[at].first, program.start)};
 	})));
-	const ranked = found.map((event, order) => {
+	return found;
+};
+
+const rankEvents = (events, follow, now) => {
+	const ranked = events.map((event, order) => {
 		const by = followOf(follow, event);
 		return {event, order, by, group: by ? Number(!event.live) : 2};
 	});
@@ -184,6 +208,81 @@ export const findEvents = (channels, programs, follow, now) => {
 	const today = coming.filter((event) => event.start < todayEnds(now));
 	return {on, later: today.length || on.length ? today : coming.slice(0, 1)};
 };
+
+export const findEvents = (channels, programs, follow, now) => rankEvents(collectEvents(channels, programs, now), follow, now);
+
+const eventsOf = (state) => {
+	const {channels, programs, now} = state;
+	const minute = Math.floor(now / MIN);
+	if (state.events?.minute !== minute || state.events.programs !== programs) {
+		state.events = {minute, programs, all: collectEvents(channels, programs, now)};
+	}
+	return state.events.all;
+};
+
+// ---- follow ----
+
+const sameEntry = (a, b) => a.k === b.k && a.v === b.v && a.sp === b.sp;
+export const removeFollow = (follow, entry) => follow.filter((other) => !sameEntry(other, entry));
+export const setFollow = (follow, entry, p) => [...removeFollow(follow, entry), {...entry, p}];
+const levelOf = (state, entry) => state.follow.find((other) => sameEntry(other, entry))?.p;
+const markOf = (state, entry) => LEVELS.find(({p}) => p === levelOf(state, entry))?.name || '';
+
+// A live event comes before a possible replay, and both before the next one.
+export const nextEventOf = (state, entry) => {
+	const turn = (event) => (event.start > state.now ? 2 : Number(!event.live));
+	return eventsOf(state).filter((event) => fitOf(entry, event)).sort((a, b) => turn(a) - turn(b) || a.start - b.start)[0] || null;
+};
+const nextText = (state, entry) => {
+	const event = nextEventOf(state, entry);
+	if (!event) return 'Nothing in the guide for the next days';
+	if (event.start > state.now) return `Next: ${startLabel(event.start, state.now)}, ${event.title}`;
+	return `${event.live ? 'Live now' : 'On TV'}: ${event.title}`;
+};
+
+// All sports, competitions and teams that the guide or the follow list names.
+const entriesOf = (state) => {
+	const {programs, follow} = state;
+	if (state.names?.programs !== programs || state.names.follow !== follow) {
+		const found = {};
+		const add = (k, v, sp, lg) => {
+			if (v) found[[k, sp, lg, v].join('|')] = {v, sp, lg: lg || undefined, k};
+		};
+		const addAll = (sp, lg, teams) => {
+			add('sport', sp, sp);
+			add('league', lg, sp, lg);
+			teams.forEach((team) => add('team', team, sp, lg));
+		};
+		Object.keys(programs).forEach((id) => programs[id].filter((program) => program.live || program.onTv)
+			.forEach(({sport, league, teams}) => addAll(sport, league, teams)));
+		follow.forEach(({v, sp, lg, k}) => addAll(sp, k === 'league' ? v : lg, k === 'team' ? [v] : []));
+		state.names = {programs, follow, all: Object.keys(found).map((id) => found[id]).sort((a, b) => a.v.localeCompare(b.v))};
+	}
+	return state.names.all;
+};
+
+// Says which must-see events have just started, each one only once.
+export const dueNotice = (state) => {
+	const {now, follow} = state;
+	if (state.settings.fastNotice === false) return null;
+	const due = eventsOf(state)
+		.filter(({first, end}) => first > state.startedAt && first <= now && now - first <= NOTICE_LATE_MS && end > now)
+		.map((event) => ({event, by: followOf(follow, event)}))
+		.filter(({event, by}) => by && follow[by.index].p === 3 && !state.noticed.some((seen) => sameEvent(seen, event)))
+		.sort((a, b) => b.by.score - a.by.score || a.by.index - b.by.index)
+		.map(({event}) => event);
+	if (!due.length) return null;
+	state.noticed = [...state.noticed, ...due];
+	state.notice = {event: due[0], more: due.length - 1, until: now + NOTICE_MS};
+	return state.notice;
+};
+export const noticeText = ({follow, notice: {event, more}}) =>
+	`${follow[followOf(follow, event).index].v} has started${more ? `, and ${more} more` : ''}`;
+
+// ---- board ----
+
+// Stands for an event in the tile that opens My sports.
+const CHOOSE = {id: 'sports'};
 
 const boardTiles = (on, later) => {
 	const main = on.length ? on : later.slice(0, 1);
@@ -200,7 +299,7 @@ export const boardOf = (state) => {
 	const minute = Math.floor(state.now / MIN);
 	let board = state.board;
 	if (!board || board.minute !== minute || board.programs !== state.programs || board.follow !== state.follow || board.sport !== state.sport) {
-		const {on, later} = findEvents(state.channels, state.programs, state.follow, state.now);
+		const {on, later} = rankEvents(eventsOf(state), state.follow, state.now);
 		const sports = [...on, ...later].map((event) => event.sport).filter((sport, i, all) => all.indexOf(sport) === i);
 		if (!sports.includes(state.sport)) state.sport = '';
 		const only = (events) => (state.sport ? events.filter((event) => event.sport === state.sport) : events);
@@ -208,20 +307,27 @@ export const boardOf = (state) => {
 		const tiles = boardTiles(running, only(later));
 		board = state.board = {
 			minute, programs: state.programs, follow: state.follow, sport: state.sport, sports, tiles,
+			choose: {id: CHOOSE.id, event: CHOOSE, big: false, late: true, x: 1388, y: 112 + tiles.filter((tile) => tile.late).length * 122, w: 452, h: 112},
 			title: running.length ? 'On now' : tiles.length ? 'Nothing live. Next:' : ''
 		};
 	}
 	return board;
 };
 
+export const placesOf = (state) => {
+	const board = boardOf(state);
+	return [...board.tiles, board.choose];
+};
+
 // The focus stays with its event while the board holds it, also when another channel names it now.
 export const eventFocus = (state) => {
-	const {tiles} = boardOf(state);
+	const tiles = placesOf(state);
 	const {pick} = state;
 	let at = pick ? tiles.findIndex((tile) => tile.id === pick.id) : -1;
 	if (at < 0 && pick) at = tiles.findIndex((tile) => sameEvent(tile.event, pick));
 	at = Math.max(0, at);
-	state.pick = tiles[at]?.event || null;
+	// The first event that arrives gets the focus.
+	state.pick = tiles.length > 1 ? tiles[at].event : null;
 	return at;
 };
 
@@ -518,6 +624,8 @@ const findTyped = (items, text, nameOf, compare) => {
 	return [].concat(...places.filter(Boolean).map((found) => (compare ? found.sort(compare) : found)));
 };
 
+const followId = ({k, v, sp}) => [k, v, sp].join(':');
+
 const searchRows = (state, {text}) => {
 	const {now, channels, programs} = state;
 	const listOf = (channel) => programs[channel.Id] || [];
@@ -529,9 +637,15 @@ const searchRows = (state, {text}) => {
 		had[title] = true;
 		return true;
 	});
+	const follows = findTyped(entriesOf(state), text, ({v}) => v).filter((entry, i, all) => all.findIndex((other) => sameEntry(other, entry)) === i);
+	const kinds = {team: 'team', league: 'competition', sport: 'sport'};
 	return [
 		KEY_ROW,
 		{title: 'Movies, shows and anime', kind: 'poster', items: findTyped(everyTitle(state), text, ({title}) => title).slice(0, 14)},
+		{title: 'Teams and competitions', kind: 'follow', items: follows.slice(0, 8).map((entry) => {
+			const mark = markOf(state, entry);
+			return {id: followId(entry), entry, title: entry.v, sub: mark ? `Following: ${mark}` : `Follow this ${kinds[entry.k]}`};
+		})},
 		{title: 'People', kind: 'cast', items: findTyped(state.actors || [], text, ({name}) => name, (a, b) => b.count - a.count).slice(0, 8)
 			.map((person) => ({...person, role: `${person.count} ${person.count === 1 ? 'title' : 'titles'}`}))},
 		{title: 'TV programmes', kind: 'programme', items: programmes.slice(0, 10).map((program) => ({
@@ -542,18 +656,124 @@ const searchRows = (state, {text}) => {
 	].filter((row) => row.items.length);
 };
 
+// ---- settings ----
+
+const DEFAULTS = {fastNotice: true, fastCollections: 'one', preferDefaultAudioTrack: false, seekStep: 10};
+const LANGUAGES = [['German', 'deu'], ['English', 'eng']];
+const optionOf = (value, name, changes, detail) => ({value, name, changes, detail});
+const SETTINGS = [
+	{id: 'sports', group: 'Sport', name: 'My sports'},
+	{id: 'fastNotice', group: 'Sport', name: 'Notice for “Must see”', more: '. A short line when the match starts', options: [
+		optionOf('true', 'On', {fastNotice: true}), optionOf('false', 'Off', {fastNotice: false})
+	]},
+	{id: 'fastCollections', group: 'Libraries', name: 'Collections', options: [
+		optionOf('one', 'One poster', {fastCollections: 'one'}, 'One poster for the collection. OK shows its titles'),
+		optionOf('each', 'Each title', {fastCollections: 'each'}, 'Each title has its own poster')
+	]},
+	{id: 'subtitles', group: 'Playback', name: 'Subtitles', more: '. You can change it in each film with ▼', options: [
+		optionOf('none', 'Off', {subtitleMode: 'none'}),
+		...LANGUAGES.map(([name, code]) => optionOf(code, name, {subtitleMode: 'always', subtitleLanguage: code}))
+	]},
+	{id: 'audio', group: 'Playback', name: 'Audio', options: [
+		optionOf('original', 'Original', {preferDefaultAudioTrack: true}),
+		...LANGUAGES.map(([name, code]) => optionOf(code, name, {preferDefaultAudioTrack: false, audioLanguage: code}))
+	]},
+	{id: 'seekStep', group: 'Playback', name: 'Skip with ◀ ▶', options: [5, 10, 20, 30].map((step) => optionOf(String(step), `${step} seconds`, {seekStep: step}))},
+	{id: 'all', group: 'This TV', name: 'All other settings', detail: 'The settings pages that exist today'}
+];
+
+const choicesOf = (settings) => ({
+	follow: Array.isArray(settings.fastFollow) ? settings.fastFollow : FOLLOW,
+	onePoster: settings.fastCollections !== 'each',
+	// true: RETURN at the top closes the app. false: it never does. Undefined: it asks first.
+	closeOnBack: settings.exitConfirmation === false ? true : undefined
+});
+const isChosen = (state, {changes}) => {
+	const stored = {...DEFAULTS, ...state.settings};
+	return Object.keys(changes).every((name) => stored[name] === changes[name]);
+};
+
+const line = (hook, id, name, more) => ({id, name, hook, key: id, detail: '', value: '', ...more});
+const oneByOne = (title, items) => lines(title, items, 'line', 1);
+
+const settingLine = (state, {id, name, options, more = '', detail}) => {
+	const {follow} = state;
+	if (id === 'sports') {
+		return line('setting', id, name, {value: `${follow.length} followed`, detail: follow.slice(0, 3).map(({v}) => v).join(', ')});
+	}
+	if (!options) return line('setting', id, name, {detail});
+	const chosen = options.find((entry) => isChosen(state, entry));
+	const value = chosen ? chosen.name : 'Other';
+	return line('setting', id, name, {value, detail: chosen?.detail || `Now: ${value}${more}`});
+};
+const settingRows = (state) => [].concat(...SETTINGS.map(({group}) => group).filter((group, i, all) => all.indexOf(group) === i)
+	.map((group) => oneByOne(group, SETTINGS.filter((setting) => setting.group === group).map((setting) => settingLine(state, setting)))));
+
+const optionRows = (state, {setting}) =>
+	oneByOne('', setting.options.map((entry) => line('option', entry.value, entry.name, {checked: isChosen(state, entry), changes: entry.changes})));
+
+const followLine = (entry, more) => line('follow', followId(entry), entry.v, {key: `${entry.k}:${entry.v}`, entry, sport: entry.sp, ...more});
+
+const sportsRows = (state) => [
+	...oneByOne('', [line('new', 'new', 'Follow something new', {detail: 'A sport, a competition or a team', pictured: true})]),
+	...[].concat(...LEVELS.map(({p, name}) => oneByOne(name, state.follow.filter((entry) => entry.p === p).map((entry) => followLine(entry, {
+		pictured: true, detail: nextText(state, entry), value: {sport: 'All matches', league: entry.sp}[entry.k] || entry.lg || entry.sp
+	})))))
+];
+
+const teamsOf = (state, sport, league) => entriesOf(state).filter(({k, sp, lg}) => k === 'team' && sp === sport && lg === league);
+const leaguesOf = (state, sport) => entriesOf(state).filter(({k, sp}) => k === 'league' && sp === sport);
+
+const followRows = (state, {sport, league}) => {
+	const marked = (entry, detail, more) => followLine(entry, {value: markOf(state, entry), detail: markOf(state, entry) || detail, ...more});
+	const teams = oneByOne('Teams', teamsOf(state, sport, league).map((entry) => marked(entry, nextText(state, entry))));
+	if (league) {
+		const entry = leaguesOf(state, sport).find(({v}) => v === league);
+		return [...oneByOne('', entry ? [marked(entry, 'All matches', {name: `Everything in ${league}`})] : []), ...teams];
+	}
+	const sports = entriesOf(state).filter(({k}) => k === 'sport');
+	if (!sport) {
+		return oneByOne('', sports.map((entry) => {
+			const leagues = leaguesOf(state, entry.sp);
+			return followLine(entry, {
+				pictured: true, value: countOf(leagues.length, 'competition', 'competitions'), detail: leagues.slice(0, 3).map(({v}) => v).join(', ')
+			});
+		}));
+	}
+	return [
+		...oneByOne('', sports.filter(({sp}) => sp === sport).map((entry) =>
+			marked(entry, 'Every competition', {name: `All ${sport === 'American football' ? sport : sport.toLowerCase()}`}))),
+		...oneByOne('Competitions', leaguesOf(state, sport).map((entry) => {
+			const {length} = teamsOf(state, sport, entry.v);
+			return marked(entry, length ? `${countOf(length, 'team', 'teams')} in the guide` : 'The guide does not name the players');
+		})),
+		...teams
+	];
+};
+
+const levelRows = (state, {entry}) => {
+	const level = levelOf(state, entry);
+	return [
+		...oneByOne('How important is it?', LEVELS.map(({p, name, detail}) => line('level', String(p), name, {p, detail, checked: p === level}))),
+		...oneByOne(' ', level ? [line('level', 'stop', 'Stop following')] : [])
+	];
+};
+
+export const LINE_PAGES = {settings: settingRows, option: optionRows, sports: sportsRows, follow: followRows, level: levelRows};
+
 // ---- state ----
 
 export const top = (state) => state.stack[state.stack.length - 1];
 export const movieById = (state, id) => everyTitle(state).find((movie) => movie.id === id) || state.others[id];
-// Now, Live TV, Search or the open library, also below a title page.
+// Now, Live TV, Search, Settings or the open library, also below a title page.
 export const sectionOf = (state) => {
 	const {type} = state.stack[0];
-	return ['now', 'live', 'search'].includes(type) ? type : state.library;
+	return ['now', 'live', 'search', 'settings'].includes(type) ? type : state.library;
 };
 
 const buildRows = (state, page) => {
 	const every = indexById(everyTitle(state));
+	if (LINE_PAGES[page.type]) return LINE_PAGES[page.type](state, page);
 	if (page.type === 'movies') return movieRows(titlesOf(state), state.boxes, every);
 	if (LIBRARIES[page.type]) return showRows(titlesOf(state), state.next);
 	if (page.type === 'search') return searchRows(state, page);
@@ -626,7 +846,7 @@ export const changeLibrary = (state, changes) => {
 	if (sectionOf(state) === 'anime' && !hasAnime(state)) goTo(state, 'shows'); // eslint-disable-line no-use-before-define
 	kept.forEach(({page, name, id}) => {
 		const rows = rowsOf(state, page);
-		const row = rows.findIndex((entry, i) => rowKey(rows, i) === name);
+		const row = rows.findIndex(({kind, items}, i) => (kind === 'line' ? items[0].id === id : rowKey(rows, i) === name));
 		if (row < 0) return;
 		page.row = row;
 		if (page.type !== 'search' && !['season', 'episode'].includes(rows[row].kind) && id !== 'watched' && id !== 'favourite') return;
@@ -668,19 +888,18 @@ export const changeGuide = (state, changes) => {
 	const at = before ? lineupOf(state).findIndex((channel) => channel.Id === before.Id) : -1;
 	live.channel = at >= 0 ? at : clamp(live.channel, lineupOf(state).length);
 	if (noGuide(state)) resetLive(state);
-	if (sectionOf(state) === 'search') changeLibrary(state, {});
+	if (['search', 'settings'].includes(sectionOf(state))) changeLibrary(state, {});
 };
 
 export const createState = ({
 	now, channels = [], programs = {}, movies = null, shows = null, anime = null, next = [], boxes = [], details = {}, actors = null,
-	closeOnBack, follow = FOLLOW, onePoster = true
+	settings = {}, ...choices
 }) => {
 	const filter = {genre: 'All', sort: 'A to Z', show: 'All'};
 	const state = {
 		// `movies`, `shows` and `actors` are null until they are loaded, `anime` also without such a library.
-		now, channels, programs, movies, shows, anime, next, boxes, details, actors, follow, onePoster,
-		// true: RETURN at the top closes the app. false: it never does. Undefined: it asks first.
-		closeOnBack,
+		now, channels, programs, movies, shows, anime, next, boxes, details, actors, settings, ...choicesOf(settings), ...choices,
+		startedAt: now, notice: null, noticed: [],
 		people: {}, others: {}, version: 0, turns: 0, news: [], message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
 		library: 'movies', filters: {movies: filter, shows: filter, anime: filter},
 		failed: {movies: false, shows: false, actors: false},
@@ -689,6 +908,12 @@ export const createState = ({
 	show(state, [{type: 'now'}]);
 	changeGuide(state);
 	return state;
+};
+
+export const takeSettings = (state, settings) => changeLibrary(state, {settings, ...choicesOf(settings)});
+const save = (state, changes) => {
+	takeSettings(state, {...state.settings, ...changes});
+	return {type: 'save', changes};
 };
 
 const RUNTIME_PER_MIN = 600000000;
@@ -885,10 +1110,10 @@ const watchOrShow = (state, event) => {
 };
 
 const nowKey = (state, name) => {
-	const {tiles} = boardOf(state);
-	if (!tiles.length) return null;
+	const tiles = placesOf(state);
 	const tile = tiles[eventFocus(state)];
-	if (name === 'OK') return watchOrShow(state, tile.event);
+	if (name === 'OK' && tile.event === CHOOSE) goTo(state, 'sports'); // eslint-disable-line no-use-before-define
+	else if (name === 'OK') return watchOrShow(state, tile.event);
 	if (ARROWS.includes(name)) state.pick = nearest(tiles, tile, name).event;
 	return null;
 };
@@ -916,8 +1141,46 @@ const typeDigit = (page, digit) => {
 	startAt(page, 0);
 };
 
+const openLevel = (state, entry) => open(state, {type: 'level', title: entry.v, sport: entry.sp, entry});
+
+const chooseLine = (state, page, item) => {
+	const {entry} = item;
+	if (page.type === 'settings') {
+		if (item.id === 'all') return {type: 'settings'};
+		if (item.id === 'sports') goTo(state, 'sports'); // eslint-disable-line no-use-before-define
+		else {
+			const setting = SETTINGS.find(({id}) => id === item.id);
+			open(state, {type: 'option', title: setting.name, setting, row: Math.max(0, setting.options.findIndex((other) => isChosen(state, other)))});
+		}
+		return null;
+	}
+	if (page.type === 'option') {
+		up(state);
+		state.message = `${page.title}: ${item.name}`;
+		return save(state, item.changes);
+	}
+	if (page.type === 'level') {
+		show(state, state.stack.slice(0, sectionOf(state) === 'search' ? 1 : 2));
+		state.message = item.p ? `${page.title}: ${item.name}` : `${page.title} removed`;
+		const command = save(state, {fastFollow: item.p ? setFollow(state.follow, page.entry, item.p) : removeFollow(state.follow, page.entry)});
+		if (state.page === 'sports') top(state).row = Math.max(0, rowsOf(state).findIndex(({items}) => items[0].id === followId(page.entry)));
+		return command;
+	}
+	if (!entry) open(state, {type: 'follow', title: 'Follow'});
+	else if (page.type === 'follow' && !page.sport) open(state, {type: 'follow', title: entry.sp, sport: entry.sp});
+	else if (page.type === 'follow' && !page.league && entry.k === 'league' && teamsOf(state, entry.sp, entry.v).length) {
+		open(state, {type: 'follow', title: entry.v, sport: entry.sp, league: entry.v});
+	} else openLevel(state, entry);
+	return null;
+};
+
 const choose = (state, row, item) => {
 	const page = top(state);
+	if (row.kind === 'line') return chooseLine(state, page, item);
+	if (row.kind === 'follow') {
+		openLevel(state, item.entry);
+		return null;
+	}
 	if (row.kind === 'key') {
 		typeDigit(page, item.id);
 		return null;
@@ -1015,9 +1278,10 @@ const shelfKey = (state, name) => {
 
 // ---- keys ----
 
+const TITLES = {settings: 'Settings', sports: 'My sports'};
 const pageOf = (name) => {
 	if (name === 'now' || name === 'live') return {type: name};
-	return {type: name, row: name === 'all' ? 1 : 0, columns: {}, ...(name === 'search' ? {text: ''} : null)};
+	return {type: name, title: TITLES[name], row: name === 'all' ? 1 : 0, columns: {}, ...(name === 'search' ? {text: ''} : null)};
 };
 
 const goTo = (state, name) => {
@@ -1028,7 +1292,8 @@ const goTo = (state, name) => {
 		state.overview = page;
 	}
 	state.choice = null;
-	show(state, [page]);
+	const [base] = state.stack;
+	show(state, name === 'sports' ? [base.type === 'settings' ? base : pageOf('settings'), page] : [page]);
 	if (name === 'live') resetLive(state);
 };
 
@@ -1039,6 +1304,9 @@ export const viewsOf = (state) => {
 	}
 	if (state.page === 'live') return {label: 'Bouquet', names: state.lineups.map((group) => group.name), index: state.live.group};
 	if (sectionOf(state) === 'search') return {label: '', names: [], index: 0};
+	if (sectionOf(state) === 'settings') {
+		return {label: 'View', names: ['All settings', 'My sports'], index: Number(state.stack[1]?.type === 'sports')};
+	}
 	const names = ['Overview', `All ${LIBRARIES[state.library].word}`, 'Genres', ...(state.library === 'movies' ? ['Collections'] : [])];
 	return {label: 'View', names, index: GRIDS.indexOf(state.stack[0].type) + 1};
 };
@@ -1054,7 +1322,8 @@ const turnView = (state, step) => {
 		state.live.group = next;
 		state.live.channel = 0;
 		resetLive(state);
-	} else goTo(state, next ? GRIDS[next - 1] : state.library);
+	} else if (sectionOf(state) === 'settings') goTo(state, next ? 'sports' : 'settings');
+	else goTo(state, next ? GRIDS[next - 1] : state.library);
 };
 
 const topBack = (state) => {
@@ -1093,7 +1362,7 @@ const choiceKey = (state, name) => {
 };
 
 const pageFor = (state, name) => {
-	if (name === '0') return 'search';
+	if (name === '0') return sectionOf(state) === 'search' ? 'settings' : 'search';
 	if (name === 'BLUE') return sectionOf(state) === 'shows' && hasAnime(state) ? 'anime' : 'shows';
 	return PAGE_KEYS[name];
 };
@@ -1101,11 +1370,16 @@ const pageFor = (state, name) => {
 export const key = (state, name) => {
 	state.message = '';
 	if (name !== 'RETURN') state.exitAskedAt = 0;
-	if (name === '0' && sectionOf(state) === 'search') return {type: 'settings'};
 	const page = pageFor(state, name);
 	if (page) goTo(state, page);
-	else if (name === 'RETURN') return back(state);
-	else if (state.choice) choiceKey(state, name);
+	if (name === 'RED' && state.notice && state.now < state.notice.until) {
+		state.sport = '';
+		state.pick = state.notice.event;
+		state.notice = null;
+	}
+	if (page) return null;
+	if (name === 'RETURN') return back(state);
+	if (state.choice) choiceKey(state, name);
 	else if (name === 'CHUP' || name === 'CHDN') turnView(state, name === 'CHUP' ? -1 : 1);
 	else if (state.page === 'now') return nowKey(state, name);
 	else return state.page === 'live' ? liveKey(state, name) : shelfKey(state, name);

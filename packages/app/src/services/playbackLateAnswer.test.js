@@ -1,5 +1,6 @@
 import * as playback from './playback';
 import * as jellyfinApi from './jellyfinApi';
+import {reopenLiveChannel} from '../views/Player/useLiveRecovery';
 
 jest.mock('./jellyfinApi', () => {
 	const server = {
@@ -78,6 +79,21 @@ test('a late answer that comes first does not become the session either', async 
 	expect(playback.getCurrentSession()).toBeNull();
 	await answer('c');
 	await loading;
+	expect(api.closeLiveStream.mock.calls).toEqual([['live-b']]);
+	expect(playback.getCurrentSession().itemId).toBe('c');
+});
+
+test('a channel that was reconnecting when the viewer left it does not become the session', async () => {
+	wanted = 'b';
+	const reconnecting = reopenLiveChannel(
+		{item: channel('b'), directAllowed: true, wasDirectPlay: true, positionTicks: 0, isCurrent: () => wanted === 'b'},
+		{disableDirectPlay: false, forceTranscode: false}
+	);
+	const loading = ask(channel('c'));
+	await answer('c');
+	await loading;
+	await answer('b');
+	await reconnecting;
 	expect(api.closeLiveStream.mock.calls).toEqual([['live-b']]);
 	expect(playback.getCurrentSession().itemId).toBe('c');
 });

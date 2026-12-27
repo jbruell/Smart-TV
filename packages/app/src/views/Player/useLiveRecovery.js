@@ -18,6 +18,7 @@ const STOP_REPORT_WAIT_MS = 3000;
  * @param {boolean} channel.directAllowed - false under Force Transcode or Prefer Transcoding
  * @param {boolean} channel.wasDirectPlay
  * @param {number} channel.positionTicks
+ * @param {Function} channel.isCurrent - false once the viewer left the channel
  * @param {{disableDirectPlay: boolean, forceTranscode: boolean}} route
  * @returns {Promise<Object>} the PlaybackInfo result
  */
@@ -36,7 +37,8 @@ export const reopenLiveChannel = async (channel, {disableDirectPlay, forceTransc
 		mediaSourceId: channel.mediaSourceId,
 		item: channel.item,
 		isLiveTV: true,
-		stereoUpmixEnabled: channel.stereoUpmixEnabled
+		stereoUpmixEnabled: channel.stereoUpmixEnabled,
+		isCurrent: channel.isCurrent
 	});
 };
 

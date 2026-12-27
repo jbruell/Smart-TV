@@ -251,6 +251,7 @@ describe('saveSettings', () => {
 		await restoreSession();
 		for (const broken of [null, '{"seekStep":']) {
 			mockStore.settings = broken;
+			await restoreSession({retry: true});
 			await expect(saveSettings({seekStep: 20})).rejects.toThrow();
 		}
 		expect(mockStore.save).not.toHaveBeenCalled();

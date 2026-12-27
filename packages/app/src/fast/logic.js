@@ -261,18 +261,29 @@ const entriesOf = (state) => {
 	return state.names.all;
 };
 
-// Says which must-see events have just started, each one only once.
+// The same for all programmes of an event on one day, which ends at six in the morning.
+const dayIdOf = ({first, sport, title, teams}) => [timeOn(first - 6 * 60 * MIN), sport, ...(teams.length ? [...teams].sort() : [title])].join('|');
+// A Live programme is new also after one that may have been a replay.
+const continues = (state, event) =>
+	state.begun.some(({id, first, live}) => id === dayIdOf(event) && first < event.first && (live || !event.live));
+// Says which must-see events have just started, each one only once a day.
 export const dueNotice = (state) => {
 	const {now, follow} = state;
+	eventsOf(state).filter(({first}) => first <= now).forEach((event) => {
+		const id = dayIdOf(event);
+		if (!state.begun.some((other) => other.id === id && other.first <= event.first && (other.live || !event.live))) {
+			state.begun.push({id, first: event.first, live: event.live});
+		}
+	});
 	if (state.settings.fastNotice === false) return null;
 	const due = eventsOf(state)
 		.filter(({first, end}) => first > state.startedAt && first <= now && now - first <= NOTICE_LATE_MS && end > now)
 		.map((event) => ({event, by: followOf(follow, event)}))
-		.filter(({event, by}) => by && follow[by.index].p === 3 && !state.noticed.some((seen) => sameEvent(seen, event)))
+		.filter(({event, by}) => by && follow[by.index].p === 3 && !state.noticed.includes(dayIdOf(event)) && !continues(state, event))
 		.sort((a, b) => b.by.score - a.by.score || a.by.index - b.by.index)
 		.map(({event}) => event);
 	if (!due.length) return null;
-	state.noticed = [...state.noticed, ...due];
+	state.noticed = [...state.noticed, ...due.map(dayIdOf)];
 	state.notice = {event: due[0], more: due.length - 1, until: now + NOTICE_MS};
 	return state.notice;
 };
@@ -682,8 +693,9 @@ const SETTINGS = [
 	{id: 'all', group: 'This TV', name: 'All other settings', detail: 'The settings pages that exist today'}
 ];
 
+const isEntry = (entry) => Boolean(entry && entry.v && entry.sp && ['team', 'league', 'sport'].includes(entry.k) && [1, 2, 3].includes(entry.p));
 const choicesOf = (settings) => ({
-	follow: Array.isArray(settings.fastFollow) ? settings.fastFollow : FOLLOW,
+	follow: Array.isArray(settings.fastFollow) ? settings.fastFollow.filter(isEntry) : FOLLOW,
 	onePoster: settings.fastCollections !== 'each',
 	// true: RETURN at the top closes the app. false: it never does. Undefined: it asks first.
 	closeOnBack: settings.exitConfirmation === false ? true : undefined
@@ -899,7 +911,7 @@ export const createState = ({
 	const state = {
 		// `movies`, `shows` and `actors` are null until they are loaded, `anime` also without such a library.
 		now, channels, programs, movies, shows, anime, next, boxes, details, actors, settings, ...choicesOf(settings), ...choices,
-		startedAt: now, notice: null, noticed: [],
+		startedAt: now, notice: null, noticed: [], begun: [],
 		people: {}, others: {}, version: 0, turns: 0, news: [], message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
 		library: 'movies', filters: {movies: filter, shows: filter, anime: filter},
 		failed: {movies: false, shows: false, actors: false},

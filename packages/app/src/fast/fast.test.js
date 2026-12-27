@@ -1081,6 +1081,49 @@ describe('TV Shows', () => {
 		expect(rowTitles()).not.toContain('Next episode');
 	});
 
+	test('a refused watched mark leaves the next episode of the show', async () => {
+		const taken = later();
+		mockApi.setWatched.mockReturnValue(taken.promise);
+		await begin();
+		await press('BLUE OK RIGHT OK RETURN');
+		expect(rowTitles()).not.toContain('Next episode');
+		taken.reject(new Error('no'));
+		await settle(20);
+		expect(card('e2')).not.toBeNull();
+	});
+
+	test('a mark stays when a request overtakes it on the way to the server', async () => {
+		const taken = later();
+		mockApi.setFavorite.mockReturnValueOnce(taken.promise);
+		await begin();
+		await press('BLUE OK RIGHT RIGHT OK');
+		mockSession.loadShow.mockResolvedValue(showWith(rawEpisodes, 'e2', {raw: {UserData: {IsFavorite: false}}}));
+		await press('RETURN OK RIGHT RIGHT');
+		expect(focused().textContent).toBe('Remove favourite');
+		taken.resolve({});
+		await settle(20);
+		expect(focused().textContent).toBe('Remove favourite');
+		await press('RETURN OK RIGHT RIGHT');
+		expect(focused().textContent).toBe('Add to favourites');
+	});
+
+	test('the open season follows a new answer until the viewer goes below the buttons', async () => {
+		const answer = (id) => mockSession.loadShow.mockResolvedValue(showWith(rawEpisodes, id));
+		const season = () => $('[data-current="true"]').dataset.card;
+		await begin();
+		await press('BLUE OK RETURN');
+		answer('e4');
+		await press('OK');
+		expect(focused().textContent).toBe('Play season 2, episode 1');
+		expect(season()).toBe('season-2');
+		await press('OK');
+		await settle(50);
+		answer('e3');
+		await leaveApp();
+		expect(focused().textContent).toBe('Play season 1, episode 3');
+		expect(season()).toBe('season-2');
+	});
+
 	test('a favourite movie stays one when its details come later', async () => {
 		const title = later();
 		mockSession.loadDetails.mockReturnValue(title.promise);
@@ -1146,7 +1189,7 @@ describe('TV Shows', () => {
 		expect(rowTitles()).not.toContain('Next episode');
 		lates[0]({next: [parseEpisode(rawEpisodes[1])]});
 		await settle(2000);
-		expect(card('e2')).not.toBeNull();
+		expect(focused().dataset.card).toBe('e2');
 		await press('BLUE 0 0');
 		await settle(50);
 		await leaveApp();
@@ -1159,6 +1202,20 @@ describe('TV Shows', () => {
 		await press('BLUE');
 		expect(card('e3')).not.toBeNull();
 		expect(card('e2')).toBeNull();
+	});
+
+	test('late next episodes do not take the focus from a viewer who has moved', async () => {
+		let onLate;
+		mockSession.loadShows.mockImplementation((late) => {
+			onLate = late;
+			return Promise.resolve({shows: libraries().shows, anime: null});
+		});
+		await begin();
+		await press('BLUE RIGHT');
+		onLate({next: [parseEpisode(rawEpisodes[1])]});
+		await settle(2000);
+		expect(rowTitles()[0]).toBe('Next episode');
+		expect(focused().closest('[data-row]').dataset.row).toBe('More with new episodes');
 	});
 
 	test('a long season has few cards in the page, and each one gets the focus once', async () => {

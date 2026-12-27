@@ -262,6 +262,8 @@ export const parseMovie = (raw) => ({
 	title: raw.Name || '',
 	series: raw.Type === 'Series',
 	unplayed: raw.UserData?.UnplayedItemCount || 0,
+	// Stays as the server listed it when `played` changes.
+	listedPlayed: Boolean(raw.UserData?.Played),
 	year: raw.ProductionYear,
 	min: minutesOf(raw),
 	rating: raw.CommunityRating || 0,
@@ -346,7 +348,9 @@ const showRows = (shows, next) => {
 	const byId = indexById(shows);
 	const shown = {};
 	const episodes = next.filter(({showId, played}) => {
-		if (played || !byId[showId] || shown[showId]) return false;
+		const parent = byId[showId];
+		// After a new mark on the show, the next episode that came with it is no longer true.
+		if (played || !parent || parent.played !== parent.listedPlayed || shown[showId]) return false;
 		shown[showId] = true;
 		return true;
 	});
@@ -607,12 +611,14 @@ const followedId = (page, item) => (page.type !== 'title' && item.showId) || ite
 export const changeLibrary = (state, changes) => {
 	// The overview comes back with RETURN. A row that is still to load stays wanted.
 	const pages = state.stack.includes(state.overview) ? state.stack : [...state.stack, state.overview];
-	const kept = pages.filter((page) => page?.columns && rowsOf(state, page).length > page.row).map((page) => {
+	// The open page follows a new first row until the viewer moves.
+	const isUntouched = (page) => page === top(state) && !page.row && !Object.keys(page.columns).length;
+	const kept = pages.filter((page) => page?.columns && !isUntouched(page) && rowsOf(state, page).length > page.row).map((page) => {
 		const {row, item} = focusOf(state, page);
 		return {page, name: rowKey(page.rows, row), id: followedId(page, item)};
 	});
-	// The season stays open when the episode to play is in another one now.
-	state.stack.filter((page) => page.type === 'title').forEach((page) => {
+	// Below the buttons the season stays open when the episode to play is in another one now.
+	state.stack.filter((page) => page.type === 'title' && page.row).forEach((page) => {
 		page.season = openSeason(state, page);
 	});
 	Object.assign(state, changes);
@@ -688,16 +694,13 @@ export const createState = ({
 const RUNTIME_PER_MIN = 600000000;
 const applyUserData = (state, data) => {
 	let changed = false;
-	const turned = {};
 	const change = (item) => {
 		if (!data[item.id]) return item;
 		changed = true;
 		const raw = {...item.raw, UserData: {PlaybackPositionTicks: item.ticks, Played: item.played, ...item.raw?.UserData, ...data[item.id]}};
-		const progress = progressOf(raw.UserData, raw.RunTimeTicks || item.min * RUNTIME_PER_MIN);
-		turned[item.id] = progress.played !== item.played;
 		return {
 			...item,
-			...progress,
+			...progressOf(raw.UserData, raw.RunTimeTicks || item.min * RUNTIME_PER_MIN),
 			...('unplayed' in item ? {unplayed: raw.UserData.UnplayedItemCount || 0} : null),
 			raw
 		};
@@ -708,9 +711,7 @@ const applyUserData = (state, data) => {
 		return all;
 	}, {});
 	const changes = {
-		movies: changeAll(state.movies), shows: changeAll(state.shows), anime: changeAll(state.anime),
-		// A new mark on the show ends its next episode. A watched show that is watched again keeps it.
-		next: changeAll(state.next).filter(({showId}) => !turned[showId]),
+		movies: changeAll(state.movies), shows: changeAll(state.shows), anime: changeAll(state.anime), next: changeAll(state.next),
 		others: changeEach(state.others, change),
 		details: changeEach(state.details, (details) => {
 			if (!details.play) return details;
@@ -731,7 +732,7 @@ export const changeUserData = (state, data) => {
 export const takeAnswer = (state, turn, changes, data) => {
 	changeLibrary(state, changes);
 	if (data) state.news.push({turn, data});
-	state.news.filter((entry) => entry.turn >= turn).sort((a, b) => a.turn - b.turn).forEach((entry) => applyUserData(state, entry.data));
+	state.news.filter((entry) => entry.turn >= turn).sort((a, b) => a.turn - b.turn || 0).forEach((entry) => applyUserData(state, entry.data));
 };
 export const setUserData = (state, id, data) => changeUserData(state, {[id]: data});
 
@@ -952,7 +953,10 @@ const choose = (state, row, item) => {
 			return {type: item.id, id: movie.id, value};
 		}
 		const playing = movie.series ? state.details[movie.id]?.play : movie;
-		if (playing) return {type: 'play', movie: playing, resume: item.id === 'continue'};
+		if (playing) {
+			page.season = openSeason(state, page);
+			return {type: 'play', movie: playing, resume: item.id === 'continue'};
+		}
 		state.message = 'The episodes are not loaded yet';
 		return {type: 'title', id: movie.id};
 	}

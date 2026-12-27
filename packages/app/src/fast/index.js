@@ -221,12 +221,16 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	// The page already shows the new mark, so only a refusal changes it again.
 	const mark = async (request, id, before) => {
+		// Until the server has taken the mark, it is newer than every answer.
+		const news = state.news[state.news.length - 1];
+		news.turn = Infinity;
 		try {
 			await request;
-			if (before.Played === undefined || !movieById(state, id)?.series) return;
-			await readTitle(id);
+			news.turn = ++state.turns;
+			if (before.Played !== undefined && movieById(state, id)?.series) await readTitle(id);
 		} catch (err) {
 			console.warn('[fast] The server refused the mark:', err);
+			news.turn = ++state.turns;
 			setUserData(state, id, before);
 			draw();
 			if (!away) view.message('That did not work. Try again.');

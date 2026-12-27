@@ -430,10 +430,10 @@ describe('Live TV', () => {
 		expect(rows[rows.length - 1].dataset.channelRow).toBe('c39');
 		expect(rows[rows.length - 1].className).toMatch(/fast-off/);
 		expect(rows[0].className).not.toMatch(/fast-off/);
-		expect(hint()).not.toMatch(/OK/);
+		expect(hint()).toMatch(/OK\s*Watch(?! this)/);
 		await press('OK');
-		expect($('[data-message]').textContent).toBe('No programme on Channel 39');
-		expect(openApp).not.toHaveBeenCalled();
+		await settle(50);
+		expect(launches()).toEqual([expect.objectContaining({type: 'channel', channel: channels[39]})]);
 	});
 
 	test('a held OK opens the channel once with the bouquet', async () => {

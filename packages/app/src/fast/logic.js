@@ -591,11 +591,7 @@ const liveKey = (state, name) => {
 	if (name === 'DOWN') live.channel = clamp(live.channel + 1, channels.length);
 	if (name === 'RIGHT' && cells[index + 1]) showTime(state, cells[index + 1].start);
 	if (name === 'LEFT' && index && cells[index].start > state.now) showTime(state, cells[index - 1].start);
-	if (name === 'OK') {
-		const channel = channels[live.channel];
-		if (noGuide(state) || programAt(state.programs, channel, state.now)) return {type: 'channel', channel, lineup: channels};
-		state.message = `No programme on ${channel.Name}`;
-	}
+	if (name === 'OK') return {type: 'channel', channel: channels[live.channel], lineup: channels};
 	return null;
 };
 

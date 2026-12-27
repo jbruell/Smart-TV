@@ -223,11 +223,10 @@ describe('Live TV keys', () => {
 		expect(press(state, 'RIGHT OK')).toEqual(watch);
 	});
 
-	test('OK without a programme now names the channel', () => {
+	test('OK watches a channel without a programme too', () => {
 		const state = onLive();
 		press(state, 'CHUP DOWN');
-		expect(press(state, 'OK')).toBeNull();
-		expect(state.message).toBe('No programme on Channel c4');
+		expect(press(state, 'OK')).toMatchObject({type: 'channel', channel: {Name: 'Channel c4'}});
 	});
 
 	test('CH changes the bouquet and starts at its first channel and now', () => {

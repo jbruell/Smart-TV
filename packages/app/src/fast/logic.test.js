@@ -959,10 +959,25 @@ describe('the follow list', () => {
 	};
 	const cup = (from, to, name = 'Snooker: Cup') => event(name, from, to, {ChannelName: 'Eurosport 1'});
 
-	test('the later programmes and the replays of an event give no second notice on that day', () => {
+	const liveCup = (from, to) => cup(from, to, 'Live Snooker: Cup');
+
+	test('a Live programme gives a notice, unless one of the same event ran in the hour before', () => {
+		expect(noticesOf([liveCup(10, 60), liveCup(60, 120), liveCup(150, 200), liveCup(260, 300)])).toEqual([10, 260]);
+		expect(noticesOf([liveCup(-60, 60), liveCup(60, 120)])).toEqual([]);
+		expect(noticesOf([cup(10, 60), liveCup(60, 120)])).toEqual([10, 60]);
+	});
+
+	test('a Live programme that starts while a replay runs gives a notice', () => {
+		const programs = {e0: [cup(-20, 120)], e1: [liveCup(10, 90)]};
+		const state = createState({now: NOW, channels: EVENT_CHANNELS, programs, follow: [{v: 'Snooker', sp: 'Snooker', k: 'sport', p: 3}]});
+		expect(dueNotice(state)).toBeNull();
+		state.now += 11 * MIN;
+		expect(dueNotice(state)).toMatchObject({event: {live: true}, more: 0});
+	});
+
+	test('a programme without Live gives one notice a day, and none after a Live one', () => {
 		expect(noticesOf([cup(10, 60), cup(60, 120), cup(180, 240), cup(24 * 60 + 30, 25 * 60)])).toEqual([10, 24 * 60 + 30]);
-		expect(noticesOf([cup(-60, 60), cup(60, 120)])).toEqual([]);
-		expect(noticesOf([cup(-60, 60), cup(60, 120, 'Live Snooker: Cup')])).toEqual([60]);
+		expect(noticesOf([liveCup(10, 60), cup(60, 120), cup(300, 360)])).toEqual([10]);
 	});
 
 	test('a broken entry is skipped', () => {

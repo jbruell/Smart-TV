@@ -148,8 +148,11 @@ const leaveApp = async () => {
 	await settle(20);
 };
 
-const begin = async (session = {}) => {
-	mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {}, ...session});
+const HANDBALL = {v: 'Handball', sp: 'Handball', k: 'sport', p: 1};
+const begin = async ({settings, ...session} = {}) => {
+	mockSession.restoreSession.mockResolvedValue({
+		status: 'ok', user: {Id: 'u1'}, settings: {fastFollow: [HANDBALL], ...settings}, ...session
+	});
 	start({root, openApp});
 	await settle(50);
 };
@@ -262,7 +265,7 @@ describe('a slow or empty server', () => {
 	test('a guide without channels says so, keeps the page keys and is asked for again', async () => {
 		mockSession.loadGuide.mockResolvedValue({channels: [], programs: {}});
 		await begin();
-		expect(emptyText()).toBe('No live sport in the guide. The server sent no channels. Trying again.');
+		expect(emptyText()).toBe('The server sent no channels. Trying again.');
 		expect(focused().textContent).toContain('Choose your sports');
 		await press('GREEN');
 		expect($('[data-fast-page]').textContent).toContain('The server sent no channels');
@@ -414,7 +417,7 @@ describe('over the player', () => {
 			c0: [football(0, 'Live Handball: A - B', -5)], c1: [football(1, 'Live Handball: C - D', -5)],
 			c2: [football(2, 'Live PL: Red Town - E', -5)], c3: [football(3, 'Live Handball: F - G', 90)], c4: [football(4, 'Live Handball: H - I', 60)]
 		}};
-		await beginLive({item: numbered[0]}, {fastFollow: [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}]}, data);
+		await beginLive({item: numbered[0]}, {fastFollow: [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}, HANDBALL]}, data);
 		await press('RED');
 		expect(items()).toEqual(['e2', 'e1', 'e4', 'e3']);
 		expect($over('[data-over]').textContent).toMatch(/On now.*Later today/);
@@ -423,7 +426,7 @@ describe('over the player', () => {
 	test('without another event the list says so', async () => {
 		await beginLive({}, {}, {channels: numbered, programs: {c0: [sportOf(0)]}});
 		await press('RED');
-		expect($over('[data-over]').textContent).toContain('No other live sport now');
+		expect($over('[data-over]').textContent).toContain('Nothing else you follow is on now');
 		await press('OK DOWN');
 		expect(player.play).not.toHaveBeenCalled();
 	});
@@ -861,7 +864,7 @@ describe('over the player', () => {
 	test('the notice waits for the open list, shows once, and RED goes to its event', async () => {
 		const coming = sportOf(5, {Name: 'Live PL: Red Town - E', StartDate: new Date(NOW + 2 * MIN).toISOString()});
 		const data = {...guide, programs: {...guide.programs, c5: [coming]}};
-		const fastFollow = [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}];
+		const fastFollow = [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}, HANDBALL];
 		await beginLive({}, {fastFollow}, data);
 		await press('LEFT');
 		await settle(3 * MIN);
@@ -882,7 +885,7 @@ describe('over the player', () => {
 		['it is off', {}, {fastNotice: false}]
 	])('there is no notice over the player when %s', async (name, state, settings) => {
 		const coming = sportOf(5, {Name: 'Live PL: Red Town - E', StartDate: new Date(NOW + 2 * MIN).toISOString()});
-		const fastFollow = [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}];
+		const fastFollow = [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}, HANDBALL];
 		await beginLive(state, {fastFollow, ...settings}, {...guide, programs: {...guide.programs, c5: [coming]}});
 		for (let i = 0; i < 12; i++) {
 			await settle(MIN / 2);
@@ -1948,7 +1951,7 @@ describe('Search', () => {
 
 	test('all rows of results are there while the focus is on the keys', async () => {
 		brave();
-		await begin();
+		await begin({settings: {fastFollow: undefined}});
 		await press('0');
 		await settle(2000);
 		await press('2');
@@ -2193,7 +2196,8 @@ describe('Settings', () => {
 
 	test('an empty follow list stays empty', async () => {
 		await beginWith({fastFollow: []});
-		expect($('[data-event]').dataset.event).toBe('e0');
+		expect(emptyText()).toBe('Nothing you follow is in the guide');
+		expect(focused().textContent).toContain('Choose your sports');
 		await press('0 0 OK');
 		expect(follows()).toEqual([]);
 		expect(focused().textContent).toContain('Follow something new');

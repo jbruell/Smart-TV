@@ -1855,7 +1855,13 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		// An outro skip lands near the end, so the next up countdown can come
 		// round again on the episode it already started. The item never changes
 		// so nothing reloads, and the teardown below would leave the player dead.
-		if (episode.Id === item.Id) return;
+		if (episode.Id === item.Id) {
+			if (!isLiveTV) return;
+			// Back to this channel before the next one began. Its session is gone when its stop was reported.
+			switchTurnRef.current++;
+			if (!playback.getCurrentSession()) handleRetryChannel();
+			return;
+		}
 		stopTimeUpdatePolling();
 		const generation = loadGenerationRef.current;
 		const turn = ++switchTurnRef.current;
@@ -1867,7 +1873,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		cleanupAVPlay();
 		avplayReadyRef.current = false;
 		onPlayNext(episode, options);
-	}, [onPlayNext, stopTimeUpdatePolling, item.Id, isLiveTV]);
+	}, [onPlayNext, stopTimeUpdatePolling, item.Id, isLiveTV, handleRetryChannel]);
 
 	const cinemaSkip = useCinemaSkip({
 		item, videoQueue, duration, controlsVisible, activeModal,
@@ -1877,7 +1883,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const {active: cinemaSkipActive, update: updateCinemaSkip} = cinemaSkip;
 
 	const handleGroupChange = useCallback((key) => updateSetting('liveTvGuideFilter', key), [updateSetting]);
-	const {carouselOpenRef, openCarousel, stepChannel, stepGroup, switchTo, notice: channelNotice, markChannelPlaying, refreshRecordings, carouselProps} = useChannelCarousel({
+	const {lineup: liveLineup, carouselOpenRef, openCarousel, stepChannel, stepGroup, switchTo, notice: channelNotice, markChannelPlaying, refreshRecordings, carouselProps} = useChannelCarousel({
 		item, isLiveTV, liveTvChannels, sortBy: settings.liveTvChannelSortBy, groupKey: settings.liveTvGuideFilter,
 		error, controlsVisible, showControls, hideControls, setFocusRow,
 		onSwitchChannel: onPlayNextWithCleanup, onGroupChange: handleGroupChange
@@ -3121,10 +3127,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		cinemaSkip.shown || isAudioMode || item.MediaType === 'Audio' || background);
 	const overRef = useRef(null);
 	overRef.current = {
-		state: {item, isLiveTV, paused: isPaused, error: channelMessage, busy, controls: controlsVisible},
+		state: {item, isLiveTV, paused: isPaused && !isLoading && !error, error: channelMessage, busy, controls: controlsVisible, lineup: liveLineup},
 		play: (channel, lineup) => (isLiveTV ? switchTo(channel, lineup) : onPlayNextWithCleanup(channel, {lineup})),
 		pause: error && isLiveTV ? handleRetryChannel : handlePlayPause,
 		controls: () => {
+			// The card of a failed channel stands in their place.
+			if (error) return;
 			setFocusRow('bottom');
 			showControls();
 		},
@@ -3137,7 +3145,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		controls: () => overRef.current.controls(),
 		back: () => overRef.current.back()
 	}), [overPlayer]);
-	useEffect(() => overPlayer?.changed(), [overPlayer, item, isPaused, channelMessage, busy, controlsVisible]);
+	useEffect(() => overPlayer?.changed(), [overPlayer, item, isPaused, isLoading, channelMessage, busy, controlsVisible, liveLineup]);
 	// The fast page shows its own bar in live TV.
 	const hasLiveBar = isLiveTV && Boolean(overPlayer);
 

@@ -141,6 +141,33 @@ describe('switchTo', () => {
 		update({error: 'API Error: 500'});
 		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelB);
 	});
+
+	test('the bouquet of the choice becomes the lineup, also when the old one holds the channel or it plays already', () => {
+		const {result, update, onSwitchChannel} = setupPlaying();
+		act(() => result.current.switchTo(channelB, [channelB, channelC]));
+		expect(onSwitchChannel).not.toHaveBeenCalled();
+		act(() => result.current.stepChannel(1));
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelC);
+		update({item: channelC});
+		act(() => result.current.markChannelPlaying());
+		act(() => result.current.switchTo(channelB, [channelB, channelD]));
+		expect(result.current.lineup).toEqual([channelB, channelD]);
+		update({item: channelB});
+		update({error: 'API Error: 500'});
+		expect(result.current.lineup).toEqual([channelB, channelC]);
+	});
+
+	test('back to the channel that has not ended yet plays it again and leaves no switch that could fail', () => {
+		jest.useFakeTimers();
+		const {result, onSwitchChannel} = setupPlaying();
+		act(() => result.current.switchTo(channelC, [channelC, channelD]));
+		act(() => result.current.switchTo(channelB, lineup));
+		expect(onSwitchChannel.mock.calls.map(([channel]) => channel.Id)).toEqual(['c', 'b']);
+		act(() => { jest.advanceTimersByTime(60000); });
+		expect(result.current.notice).toBeNull();
+		act(() => result.current.stepChannel(1));
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelA);
+	});
 });
 
 test('green makes the next channel group the lineup and plays its first channel', async () => {

@@ -394,6 +394,11 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	);
 	const {isInactive: showScreensaver, dismiss: dismissScreensaver, wake: wakeScreensaver} = useInactivityTimer(screensaverTimeout, screensaverEnabled);
 
+	// The keys that the fast page takes over the player do not reach the timer.
+	useEffect(() => {
+		if (overPlayer) overPlayer.active = dismissScreensaver;
+	}, [overPlayer, dismissScreensaver]);
+
 	useEffect(() => {
 		window.dispatchEvent(new CustomEvent('moonfin:screensaver', {detail: {active: showScreensaver}}));
 	}, [showScreensaver]);

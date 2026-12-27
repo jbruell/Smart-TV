@@ -1421,12 +1421,16 @@ export const key = (state, name) => {
 
 // ---- over the player ----
 
-export const bouquetOf = ({lineups: all, over}) => all.find(({name}) => name === over.bouquet) || all[0];
-const holderOf = (state, channel) => state.lineups.find(({channels}) => channels.some(({Id}) => Id === channel.Id));
+// The bouquet that plays, or in the channel list the one that the viewer looks at.
+export const bouquetOf = ({lineups: all, over}) => {
+	const shown = (over.list === 'channels' && over.shown) || over.bouquet;
+	return all.find(({name}) => name === shown) || all[0];
+};
+const holderOf = (state, channel) => [bouquetOf(state), ...state.lineups].find(({channels}) => channels.some(({Id}) => Id === channel.Id));
 
 // What the player says about itself. `list` is the open list, `pick` the event or channel in focus and `at` its place.
 // `left` is the last event that the viewer left for another channel.
-export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls}) => {
+export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls, lineup}) => {
 	const over = state.over = state.over || {list: '', pick: null, at: 0, bouquet: state.bouquet, typed: '', left: null, before: null, barUntil: 0};
 	const changed = item?.Id !== over.item?.Id;
 	if (changed && over.live) {
@@ -1436,6 +1440,8 @@ export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls
 		over.left = error && before?.id === item.Id ? before.left : last ? {...last, channel: over.item} : left;
 		over.before = {id: over.item.Id, left};
 	}
+	// After a failed start the player is back in its old lineup.
+	over.bouquet = state.lineups.find(({channels}) => channels === lineup)?.name || over.bouquet;
 	if (isLiveTV && (changed || (paused && !over.paused))) over.barUntil = state.now + BAR_MS;
 	Object.assign(over, {item, live: isLiveTV, paused, busy, controls});
 	if (busy) Object.assign(over, {list: '', typed: ''});
@@ -1474,7 +1480,7 @@ export const barOf = (state) => {
 };
 
 const openList = (state, list, pick = null) => {
-	Object.assign(state.over, {list, pick, at: 0, typed: ''});
+	Object.assign(state.over, {list, pick, at: 0, typed: '', shown: ''});
 	return null;
 };
 const openNow = (state) => {
@@ -1483,17 +1489,16 @@ const openNow = (state) => {
 	return openList(state, 'now', event ? {id: event.id, event} : null);
 };
 const openChannels = (state) => {
-	const {item} = state.over;
-	if (!bouquetOf(state).channels.some(({Id}) => Id === item.Id)) state.over.bouquet = holderOf(state, item)?.name;
-	return openList(state, 'channels', {id: item.Id});
+	const {over} = state;
+	over.bouquet = holderOf(state, over.item)?.name;
+	return openList(state, 'channels', {id: over.item.Id});
 };
 
-const watch = (state, channel, bouquet = holderOf(state, channel)) => {
-	const {over} = state;
-	over.list = '';
-	if (over.live && channel.Id === over.item.Id) return null;
-	over.bouquet = bouquet?.name;
-	return {type: 'channel', channel, lineup: bouquet ? bouquet.channels : [channel]};
+// Also for the channel on the screen, since the player may be about to leave it.
+const watch = (state, channel) => {
+	const bouquet = holderOf(state, channel);
+	Object.assign(state.over, {list: '', bouquet: bouquet?.name});
+	return {type: 'channel', channel, lineup: (bouquet || state).channels};
 };
 
 const listKey = (state, name) => {
@@ -1507,10 +1512,10 @@ const listKey = (state, name) => {
 	else if (channels && (name === 'CHUP' || name === 'CHDN')) {
 		const {length} = state.lineups;
 		const at = state.lineups.indexOf(bouquetOf(state));
-		over.bouquet = state.lineups[(at + (name === 'CHUP' ? length - 1 : 1)) % length].name;
 		openList(state, 'channels');
+		over.shown = state.lineups[(at + (name === 'CHUP' ? length - 1 : 1)) % length].name;
 	} else if (name === 'OK' && row) {
-		if (channels) return watch(state, row.channel, bouquetOf(state));
+		if (channels) return watch(state, row.channel);
 		if (row.event.start <= state.now) return watch(state, row.event.channel);
 		showInGuide(state, row.event);
 		if (!state.message) return {type: 'leave'};
@@ -1522,7 +1527,8 @@ const listKey = (state, name) => {
 export const takeNumber = (state) => {
 	const {typed} = state.over;
 	state.over.typed = '';
-	const channel = state.channels.find(({ChannelNumber}) => String(ChannelNumber) === typed);
+	const wanted = typed.replace(/^0+(?=.)/, '');
+	const channel = state.channels.find(({ChannelNumber}) => String(ChannelNumber) === wanted);
 	state.message = channel ? '' : `No channel ${typed}`;
 	return channel ? watch(state, channel) : null;
 };

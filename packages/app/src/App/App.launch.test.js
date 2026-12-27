@@ -289,6 +289,9 @@ test('the player may take a channel with its lineup, and nothing takes the remot
 	await flush();
 	await flush();
 	expect(mockPlayer.props.overPlayer).toBe(overPlayer);
+	mockTimer.dismiss.mockClear();
+	overPlayer.active();
+	expect(mockTimer.dismiss).toHaveBeenCalledTimes(1);
 	const other = {Id: 'c8', Name: 'Eight', Type: 'TvChannel'};
 	await act(async () => mockPlayer.props.onPlayNext(other, {lineup: [other, CHANNEL]}));
 	expect(mockPlayer.props).toMatchObject({item: other, liveTvChannels: [other, CHANNEL]});

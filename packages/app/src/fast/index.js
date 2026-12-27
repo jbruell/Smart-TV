@@ -282,7 +282,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	// Draws again when the bar is due to go.
 	const timeBar = () => {
 		clearTimeout(barTimer);
-		if (state.over.barUntil === Infinity) return;
+		if (state.over.barUntil === Infinity || state.over.barUntil <= state.now) return;
 		barTimer = setTimeout(() => {
 			state.now = Date.now();
 			draw();

@@ -58,6 +58,7 @@ const useSeriesEpisodes = ({item, enabled}) => {
 	// Counts how many times the browser's own effect has ended, so a request that was already out
 	// when it did can tell that nothing is waiting for it any more.
 	const runRef = useRef(0);
+	const [attempt, setAttempt] = useState(0);
 
 	// Another series, or another server, starts from what is held for it, not from the last one.
 	const keyRef = useRef(key);
@@ -127,11 +128,17 @@ const useSeriesEpisodes = ({item, enabled}) => {
 			live = false;
 			runRef.current += 1;
 		};
-	}, [enabled, seriesId, itemId, api, loadSeason, remember]);
+	}, [enabled, seriesId, itemId, attempt, api, loadSeason, remember]);
 
 	useEffect(() => {
 		if (enabled) loadSeason(selectedSeasonId);
 	}, [enabled, selectedSeasonId, loadSeason]);
+
+	// Forgets what failed and asks again.
+	const retry = useCallback(() => {
+		setBySeason((prev) => Object.fromEntries(Object.entries(prev).filter(([, season]) => !season.failed)));
+		setAttempt((count) => count + 1);
+	}, []);
 
 	const current = selectedSeasonId != null ? bySeason[selectedSeasonId] : undefined;
 
@@ -148,6 +155,7 @@ const useSeriesEpisodes = ({item, enabled}) => {
 		seasons: visibleSeasons,
 		selectedSeasonId,
 		selectSeason: setSelectedSeasonId,
+		retry,
 		// Null while the selected season is still on its way.
 		episodes: visibleEpisodes,
 		failed: seasonsFailed || Boolean(current?.failed)

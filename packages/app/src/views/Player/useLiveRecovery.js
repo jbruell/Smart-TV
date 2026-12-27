@@ -18,6 +18,8 @@ const STOP_REPORT_WAIT_MS = 3000;
  * @param {boolean} channel.directAllowed - false under Force Transcode or Prefer Transcoding
  * @param {boolean} channel.wasDirectPlay
  * @param {number} channel.positionTicks
+ * @param {number} [channel.audioStreamIndex] - the track that was playing
+ * @param {number} [channel.subtitleStreamIndex] - the burned in one
  * @param {Function} channel.isCurrent - false once the viewer left the channel
  * @param {{disableDirectPlay: boolean, forceTranscode: boolean}} route
  * @returns {Promise<Object>} the PlaybackInfo result
@@ -35,6 +37,8 @@ export const reopenLiveChannel = async (channel, {disableDirectPlay, forceTransc
 		enableDirectStream: channel.directAllowed && !forceTranscode,
 		enableTranscoding: true,
 		mediaSourceId: channel.mediaSourceId,
+		audioStreamIndex: channel.audioStreamIndex,
+		subtitleStreamIndex: channel.subtitleStreamIndex,
 		item: channel.item,
 		isLiveTV: true,
 		stereoUpmixEnabled: channel.stereoUpmixEnabled,

@@ -3,8 +3,12 @@ import {createRoot} from 'react-dom/client';
 
 import App, {localeStringsReady} from './App';
 import {installRemoteHelpKeys} from './components/RemoteHelp/remoteHelpKeys';
+import {createPlexApi, withEveryMethod} from './services/plexApi';
+import {setPlexClient} from './services/plexClient';
+import {createSiloApi, withEverySiloMethod} from './services/siloApi';
 import {scrollAtPointerEdges} from './utils/pointerEdgeScroll';
 
+setPlexClient({createPlexApi, withEveryMethod, createSiloApi, withEverySiloMethod});
 installRemoteHelpKeys(window);
 scrollAtPointerEdges();
 

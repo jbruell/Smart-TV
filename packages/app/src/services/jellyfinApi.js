@@ -8,8 +8,7 @@ import {getPlatform} from '../platform';
 import {makeUserRoutes, trimQuerySeparator, legacyAuthHeader, buildUserImageUrl} from '../utils/serverRoutes';
 import * as userDataSync from './userDataSync';
 import {SUPPORTED_COMMANDS} from './remoteControl';
-import {createPlexApi, withEveryMethod} from './plexApi';
-import {createSiloApi, withEverySiloMethod} from './siloApi';
+import {createPlexApi, createSiloApi, withEveryMethod, withEverySiloMethod} from './plexClient';
 import {onSiloTokensRotated, siloServerKey, siloSessionFor, siloSessionOfAccount} from './siloSession';
 import {isPlexServer, registerPlexServer} from '../utils/plexUrls';
 import {registerSiloServer} from '../utils/siloUrls';
@@ -1105,7 +1104,7 @@ const plexApiFor = (readUrl, readToken, readUserId) => withEveryMethod(createPle
 	getUserName: () => savedUserName(readUrl(), readUserId())
 }), methodNames);
 
-const plexMethods = plexApiFor(() => currentServer, () => accessToken, () => currentUser);
+const plexMethods = () => plexApiFor(() => currentServer, () => accessToken, () => currentUser);
 
 const siloApiFor = (readUrl, readToken, readUserId) => withEverySiloMethod(createSiloApi({
 	getBaseUrl: readUrl,
@@ -1115,7 +1114,7 @@ const siloApiFor = (readUrl, readToken, readUserId) => withEverySiloMethod(creat
 	platform: platformTag
 }), methodNames);
 
-const siloMethods = siloApiFor(() => currentServer, () => accessToken, () => currentUser);
+const siloMethods = () => siloApiFor(() => currentServer, () => accessToken, () => currentUser);
 
 // The Silo apis built for other servers (and profiles), oldest first.
 const siloApis = new Map();
@@ -1126,16 +1125,17 @@ onSiloTokensRotated((session, previousToken) => {
 	if (accessToken === previousToken && siloServerKey(currentServer) === session.server) accessToken = session.tokens.accessToken;
 });
 
-const METHODS_BY_TYPE = {plex: plexMethods, silo: siloMethods};
-let activeMethods = jellyfinMethods;
+const METHODS_BY_TYPE = {plex: plexMethods, silo: siloMethods, jellyfin: () => jellyfinMethods};
+let activeType = 'jellyfin';
 
 // The api object everything imports stays the same object, with its methods swapped for the kind of server signed in.
 const applyServerType = () => {
 	if (serverType === 'plex') registerPlexServer(currentServer, accessToken);
 	if (serverType === 'silo') registerSiloServer(currentServer);
-	const wanted = METHODS_BY_TYPE[serverType] || jellyfinMethods;
-	if (wanted === activeMethods) return;
-	activeMethods = wanted;
+	const wantedType = METHODS_BY_TYPE[serverType] ? serverType : 'jellyfin';
+	if (wantedType === activeType) return;
+	activeType = wantedType;
+	const wanted = METHODS_BY_TYPE[wantedType]();
 	// Plex and Silo add methods Jellyfin doesn't have, and those have to go again.
 	Object.keys(api).forEach((name) => {
 		if (!Object.prototype.hasOwnProperty.call(wanted, name)) delete api[name];

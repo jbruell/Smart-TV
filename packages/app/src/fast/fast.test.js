@@ -1063,6 +1063,25 @@ describe('TV Shows', () => {
 		expect(await walk('LEFT')).toEqual(all.reverse());
 	});
 
+	test('the backdrop waits for the release of a held key and then for 150 ms of rest', async () => {
+		await begin();
+		await press('BLUE DOWN');
+		await settle(1000);
+		const backdrop = () => $('[data-backdrop]').dataset.backdrop;
+		expect(backdrop()).toContain('/Items/s1/');
+		down('RIGHT');
+		await settle(460);
+		down('RIGHT', {repeat: true});
+		await settle(300);
+		expect(focused().dataset.card).toBe('s2');
+		expect(backdrop()).toContain('/Items/s1/');
+		up('RIGHT');
+		await settle(149);
+		expect(backdrop()).toContain('/Items/s1/');
+		await settle(1);
+		expect(backdrop()).toContain('/Items/s2/');
+	});
+
 	test('a move in the overview adds nothing, and names with HTML characters stay text', async () => {
 		const evil = '<img src=x id=evil>';
 		mockSession.loadShows.mockResolvedValue(libraries({
@@ -1079,6 +1098,35 @@ describe('TV Shows', () => {
 		expect(changes).toEqual([]);
 		expect($('[data-fast-page]').textContent).toContain(evil);
 		expect(document.getElementById('evil')).toBeNull();
+	});
+});
+
+describe.each([
+	['TV Shows', 'BLUE', 'shows'], ['All shows', 'BLUE CHDN', 'all'], ['an open filter', 'BLUE CHDN UP OK', 'all'],
+	['Genres', 'BLUE CHDN CHDN', 'genres'], ['a show page', 'BLUE OK', 'title'], ['Anime', 'BLUE BLUE', 'anime'], ['Search', '0 2', 'search']
+])('from %s', (name, way, page) => {
+	test('the page keys go to their pages and never to the full app', async () => {
+		await begin();
+		for (const [key, target] of [['RED', 'now'], ['GREEN', 'live'], ['YELLOW', 'movies'], ['EXIT', 'live'], ['GUIDE', 'live']]) {
+			await press(`RED ${way}`);
+			expect(pageName()).toBe(page);
+			expect($$('[data-choice]').length > 0).toBe(name === 'an open filter');
+			await press(key);
+			expect(pageName()).toBe(target);
+			expect($$('[data-choice]')).toHaveLength(0);
+			focused();
+		}
+		await settle(1000);
+		expect(openApp).not.toHaveBeenCalled();
+	});
+
+	test('a video from the phone opens the full app once', async () => {
+		await begin();
+		await press(way);
+		expect(pageName()).toBe(page);
+		mockRemote.ref.current.playYouTube({videoId: 'abc'});
+		await settle(50);
+		expect(launches()).toEqual([{type: 'remote', name: 'playYouTube', args: [{videoId: 'abc'}]}]);
 	});
 });
 
@@ -1121,6 +1169,20 @@ describe('Search', () => {
 		expect(hint()).not.toMatch(/Results/);
 		expect(requests()).toEqual(before);
 		expect(mockSession.loadActors).toHaveBeenCalledTimes(1);
+	});
+
+	test('all three rows of results are there while the focus is on the keys', async () => {
+		brave();
+		await begin();
+		await press('0');
+		await settle(2000);
+		await press('2');
+		expect(focused().dataset.key).toBe('1');
+		expect(rowTitles()).toEqual(['Movies, shows and anime', 'People', 'TV programmes']);
+		expect(card('c0-News')).not.toBeNull();
+		await press('DOWN DOWN DOWN');
+		expect(focused().dataset.card).toBe('c0-News');
+		expect(rowTitles()).toEqual(['Movies, shows and anime', 'People', 'TV programmes']);
 	});
 
 	test('it says what is missing, and an error is tried again', async () => {

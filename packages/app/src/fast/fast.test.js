@@ -1764,6 +1764,17 @@ describe('the settings of the fast pages in the full app', () => {
 		expect(stored()).toEqual({seekStep: 30});
 	});
 
+	test('a push of the closed full app says nothing about a newer choice', async () => {
+		mockProfile.answer = () => new Promise((resolve) => { setTimeout(resolve, 1500); });
+		const view = await mount('syncOnLogin', 300);
+		view.unmount();
+		const newer = {subtitleMode: 'none', fastUnsynced: ['subtitleMode']};
+		mockStorage.settings = JSON.stringify(newer);
+		render(<SettingsProvider><i /></SettingsProvider>);
+		await settle(5000);
+		expect(stored()).toMatchObject(newer);
+	});
+
 	test('settings that cannot be read do not stop the login', async () => {
 		mockProfile.answer = () => true;
 		const read = JSON.parse;

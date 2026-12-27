@@ -733,6 +733,8 @@ export function SettingsProvider({children}) {
 		return () => {
 			goneRef.current = true;
 			settleFastChanges = null;
+			// A push that ends later says nothing about what the fast page changes from now on.
+			handPushesToNewProfile();
 		};
 	}, []);
 

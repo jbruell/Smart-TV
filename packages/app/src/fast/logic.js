@@ -7,6 +7,7 @@ const HALF_HOUR = 30 * MIN;
 export const WINDOW_MS = 210 * MIN;
 export const GUIDE_MS = 36 * 60 * MIN;
 const EXIT_MS = 3000;
+const HOUR = 60 * MIN;
 const NOTICE_MS = 10000;
 const NOTICE_LATE_MS = 10 * MIN;
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
@@ -187,7 +188,9 @@ const collectEvents = (channels, programs, now) => {
 		if (!shownOn[at].includes(channel.Id)) shownOn[at].push(channel.Id);
 		// A channel that says Live names the event, not one that may show a replay.
 		const better = program.live && !found[at].live;
-		found[at] = {...(better ? {...program, channel} : found[at]), count: shownOn[at].length, first: Math.min(found[at].first, program.start)};
+		// A replay that also runs does not make a Live event start earlier.
+		const first = program.live === found[at].live ? Math.min(found[at].first, program.start) : found[at].first;
+		found[at] = {...(better ? {...program, channel, first: program.start} : {...found[at], first}), count: shownOn[at].length};
 	})));
 	return found;
 };
@@ -261,29 +264,35 @@ const entriesOf = (state) => {
 	return state.names.all;
 };
 
-// The same for all programmes of an event on one day, which ends at six in the morning.
-const dayIdOf = ({first, sport, title, teams}) => [timeOn(first - 6 * 60 * MIN), sport, ...(teams.length ? [...teams].sort() : [title])].join('|');
-// A Live programme is new also after one that may have been a replay.
-const continues = (state, event) =>
-	state.begun.some(({id, first, live}) => id === dayIdOf(event) && first < event.first && (live || !event.live));
-// Says which must-see events have just started, each one only once a day.
+const eventName = ({sport, title, teams}) => [sport, ...(teams.length ? [...teams].sort() : [title])].join('|');
+// A day ends at six in the morning.
+const dayOf = ({first}) => timeOn(first - 6 * HOUR);
+// A Live programme goes on with one that ran in the hour before it. Any other may be a replay, so one notice a day is enough.
+const isOldNews = ({noticed, ran}, event) => {
+	const name = eventName(event);
+	if (event.live) {
+		return ran.some((other) => other.name === name && other.first < event.first && other.end > event.first - HOUR) ||
+			noticed.some((other) => other.name === name && other.live && Math.abs(other.first - event.first) < HOUR);
+	}
+	return [...ran, ...noticed].some((other) => other.name === name && dayOf(other) === dayOf(event));
+};
+// Says which must-see events have just started.
 export const dueNotice = (state) => {
 	const {now, follow} = state;
-	eventsOf(state).filter(({first}) => first <= now).forEach((event) => {
-		const id = dayIdOf(event);
-		if (!state.begun.some((other) => other.id === id && other.first <= event.first && (other.live || !event.live))) {
-			state.begun.push({id, first: event.first, live: event.live});
-		}
+	eventsOf(state).filter(({first, live}) => live && first <= now).forEach((event) => {
+		const {first, end} = event;
+		const name = eventName(event);
+		if (!state.ran.some((other) => other.name === name && other.first === first && other.end === end)) state.ran.push({name, first, end});
 	});
 	if (state.settings.fastNotice === false) return null;
 	const due = eventsOf(state)
 		.filter(({first, end}) => first > state.startedAt && first <= now && now - first <= NOTICE_LATE_MS && end > now)
 		.map((event) => ({event, by: followOf(follow, event)}))
-		.filter(({event, by}) => by && follow[by.index].p === 3 && !state.noticed.includes(dayIdOf(event)) && !continues(state, event))
+		.filter(({event, by}) => by && follow[by.index].p === 3 && !isOldNews(state, event))
 		.sort((a, b) => b.by.score - a.by.score || a.by.index - b.by.index)
 		.map(({event}) => event);
 	if (!due.length) return null;
-	state.noticed = [...state.noticed, ...due.map(dayIdOf)];
+	state.noticed = [...state.noticed, ...due.map((event) => ({name: eventName(event), first: event.first, live: event.live}))];
 	state.notice = {event: due[0], more: due.length - 1, until: now + NOTICE_MS};
 	return state.notice;
 };
@@ -911,7 +920,7 @@ export const createState = ({
 	const state = {
 		// `movies`, `shows` and `actors` are null until they are loaded, `anime` also without such a library.
 		now, channels, programs, movies, shows, anime, next, boxes, details, actors, settings, ...choicesOf(settings), ...choices,
-		startedAt: now, notice: null, noticed: [], begun: [],
+		startedAt: now, notice: null, noticed: [], ran: [],
 		people: {}, others: {}, version: 0, turns: 0, news: [], message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
 		library: 'movies', filters: {movies: filter, shows: filter, anime: filter},
 		failed: {movies: false, shows: false, actors: false},

@@ -119,6 +119,11 @@ export const getPerformanceModeOptions = () => [
 	{ value: 'low', label: $L('Performance') }
 ];
 
+export const getFastCollectionsOptions = () => [
+	{ value: 'one', label: $L('One poster') },
+	{ value: 'each', label: $L('Each title') }
+];
+
 export const getSubtitleSizeOptions = () => [
 	{ value: 'small', label: $L('Small'), fontSize: 36 },
 	{ value: 'medium', label: $L('Medium'), fontSize: 44 },

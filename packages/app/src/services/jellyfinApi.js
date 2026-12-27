@@ -863,7 +863,7 @@ export const api = {
 	getLiveTvChannels: (startIndex = 0, limit) =>
 		request(`/LiveTv/Channels?UserId=${currentUser}&EnableFavoriteSorting=true&Fields=ImageTags,UserData,Tags&EnableTotalRecordCount=false&StartIndex=${startIndex}${limit ? `&Limit=${limit}` : ''}`),
 
-	getLiveTvPrograms: (channelIds, startDate, endDate, {category} = {}) => {
+	getLiveTvPrograms: (channelIds, startDate, endDate, {category, fields = 'Overview'} = {}) => {
 		const ids = Array.isArray(channelIds) ? channelIds : [channelIds];
 		const joined = ids.join(',');
 		// A program already under way when the guide opens starts before the window, so ask
@@ -873,7 +873,7 @@ export const api = {
 			UserId: currentUser,
 			MinEndDate: startDate instanceof Date ? startDate.toISOString() : startDate,
 			MaxStartDate: endDate instanceof Date ? endDate.toISOString() : endDate,
-			Fields: 'Overview',
+			Fields: fields,
 			EnableImages: false,
 			EnableUserData: false,
 			EnableTotalRecordCount: false

@@ -69,6 +69,7 @@ import {
 	getOverlayColorOptions,
 	getPassthroughModeOptions,
 	getPerformanceModeOptions,
+	getFastCollectionsOptions,
 	getPersonalRatingStyleOptions,
 	getPlaybackTimeDisplayOptions,
 	getPlaybackTimeSlotOptions,
@@ -425,6 +426,8 @@ export const SETTINGS_SCHEMA = [
 					{kind: KIND.OPTION, key: 'keyboardStyle', label: () => $L('Keyboard Style'), desc: () => $L("Native uses your TV's own keyboard. Classic is the original Moonfin keyboard. Glass is a frosted panel with larger keys. Docked fills the bottom of the screen and shows what you type above the keys."), options: getKeyboardStyleOptions, fallback: () => $L('Docked'), icon: 'keyboard_alt_outlined'},
 					{kind: KIND.SECTION, id: 'behavior', label: () => $L('Behavior')},
 					{kind: KIND.TOGGLE, key: 'exitConfirmation', label: () => $L('Confirm Exit'), desc: () => $L('Show confirmation before exiting'), icon: 'exit_to_app'},
+					{kind: KIND.TOGGLE, key: 'fastStart', label: () => $L('Fast start page'), desc: () => $L('Start with the small, fast pages for Live TV and Movies. The rest of the app loads when you open it.'), icon: 'bolt', when: (ctx) => ctx.isTizen},
+					{kind: KIND.OPTION, key: 'fastCollections', label: () => $L('Collections in libraries'), options: getFastCollectionsOptions, fallback: () => $L('One poster'), icon: 'collections_bookmark', when: (ctx) => ctx.isTizen && ctx.settings.fastStart !== false},
 					{kind: KIND.SECTION, id: 'performance', label: () => $L('Performance')},
 					{kind: KIND.OPTION, key: 'performanceMode', label: () => $L('Performance'), options: getPerformanceModeOptions, fallback: () => $L('Auto'), icon: 'speed_outlined'},
 					{

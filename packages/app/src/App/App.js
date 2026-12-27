@@ -31,6 +31,7 @@ import {setSmoothScrolling} from '../utils/focusScroll';
 import {isLiveTvChannel, isLiveTvLibrary} from '../utils/liveTvLibrary';
 import {OLED_TUNING} from '../utils/oledMode';
 import {isTizen, isVega, isXbox} from '../platform';
+import {autoLoginOf} from '../fast/session';
 import {initVideo, cleanupVideoElement, setupVisibilityHandler, setupPlatformLifecycle} from '../services/video';
 import {activateApp, exitApp, renewDevMode} from '../utils/appLifecycle';
 import {SettingsProvider} from '../context/SettingsContext';
@@ -94,12 +95,14 @@ import {setMusicPlaying} from '../utils/sharedVideoOwner';
 import {hasMergedCopies, mergeLibrariesByType, mergesLibraries} from '../utils/mergedCopies';
 import {clearMergedTitleReads, findEveryCopy} from '../services/mergedTitleReads';
 import MergedCopyPicker from '../components/MergedCopyPicker';
+import {channelStartAllowed} from '../utils/profileAccess';
 
 const Details = lazy(() => import('../views/Details'));
 const Library = lazy(() => import('../views/Library'));
 const Search = lazy(() => import('../views/Search'));
 const Settings = lazy(() => import('../views/Settings'));
 const Player = lazy(() => import('../views/Player'));
+const YouTubePlayer = lazy(() => import('../views/YouTubePlayer'));
 const Favorites = lazy(() => import('../views/Favorites'));
 const Genres = lazy(() => import('../views/Genres'));
 const GenreBrowse = lazy(() => import('../views/GenreBrowse'));
@@ -170,6 +173,11 @@ const normalizeSeerrSelection = (item) => {
 	return {mediaId, mediaType, libraryId, imdbId, title: item.title || null};
 };
 
+const SMART_HUB_MS = 10 * 60000;
+// The app can mount many times in one start.
+let smartHubUpdatedAt = 0;
+let startTileRead = false;
+
 const PanelLoader = () => (
 	<div className={css.panelLoader}>
 		<LoadingSpinner />
@@ -209,7 +217,9 @@ const PANELS = {
 	SEERR_COLLECTION: 21,
 	GAME_SYSTEM: 22,
 	CALENDAR: 23,
-	CALENDAR_MONTH: 24
+	CALENDAR_MONTH: 24,
+	// A shared YouTube link. It never enters the panel history.
+	YOUTUBE: 25
 };
 
 // A library with no id, which only names the server a genre or studio from another one is browsed on.
@@ -224,8 +234,18 @@ const serverOnlyLibrary = (name, source) => ({
 	_serverId: source._serverId
 });
 
-const AppContent = (props) => {
-	const {isAuthenticated, isLoading, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType} = useAuth();
+const LIBRARY_NAMES = {'TV Shows': (library) => library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
+const findLibrary = (libraries, name) =>
+	libraries.find((library) => library.Name === name) ||
+	// The libraries of several servers carry the server's name.
+	libraries.find((library) => library.Name?.startsWith(`${name} (`)) ||
+	libraries.find((library) => LIBRARY_NAMES[name]?.(library));
+
+// `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. Both
+// come from the fast start page. Without them the app starts at its own root and stays.
+const AppContent = ({launch, onExit, ...props}) => {
+	const {isAuthenticated, isLoading, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, switchUser} = useAuth();
+	const fromFastPages = Boolean(onExit) && launch?.type !== 'login';
 	const {settings, activeTheme, syncOnLogin, updateSettings, loaded: settingsLoaded} = useSettings();
 	const {streamNotification, dismissStreamNotification, pluginInfo} = useSeerr();
 	const {pendingPopups, markPopupsRead} = useServerMessages();
@@ -385,12 +405,15 @@ const AppContent = (props) => {
 		if (!isAuthenticated) setPinCheckCount((count) => count + 1);
 	}, [isAuthenticated]);
 	const [setupWizardActive, setSetupWizardActive] = useState(false);
+	const [setupWizardChecked, setSetupWizardChecked] = useState(false);
 	const setupWizardBackRef = useRef(null);
 	const cleanupHandlersRef = useRef(null);
 	const backHandlerRef = useRef(null);
 	const itemMenuBackRef = useRef(null);
 	// An open Atlas panel, Reel or Mosaic closes on Back before the page under it hears it.
 	const navBackRef = useRef(null);
+	// Counts shared links, to drop one a newer link replaced and a Play that loaded too slowly.
+	const youTubeLinkRef = useRef(0);
 	const detailsItemStackRef = useRef([]);
 	// Play from a card's menu opens the item's screen, which starts it once it knows what to play.
 	const [detailsAutoPlay, setDetailsAutoPlay] = useState(false);
@@ -429,7 +452,8 @@ const AppContent = (props) => {
 	const BookReader = reading ? BOOK_READERS[reading.reader.kind] : null;
 	const [unreadableBook, setUnreadableBook] = useState(null);
 	const {updateInfo, formattedNotes, dismiss: dismissUpdate} = useVersionCheck(
-		isAuthenticated && settings.updateNotificationsEnabled !== false ? 3000 : null
+		// Not over a page that was opened from outside, which is most often the player.
+		isAuthenticated && settings.updateNotificationsEnabled !== false && (!onExit || launch?.type === 'now') ? 3000 : null
 	);
 	// Once per launch, or later if someone turns it on, before anyone has to sign in.
 	const devModeRenewedRef = useRef(false);
@@ -473,6 +497,7 @@ const AppContent = (props) => {
 		(audioPlaying ? settings.screensaverDuringAudio === true : (panelIndex !== PANELS.PLAYER || isPlayerPaused)) &&
 		// Emulator input bypasses Spotlight (paused during gameplay), so inactivity never resets.
 		panelIndex !== PANELS.GAME_PLAYER &&
+		panelIndex !== PANELS.YOUTUBE &&
 		// A media bar trailer plays without any key presses to reset the timer.
 		!trailerPreviewActive &&
 		!showExitDialog &&
@@ -637,12 +662,18 @@ const AppContent = (props) => {
 			setSetupWizardActive(false);
 			return undefined;
 		}
-		if (!settingsLoaded || !user?.Id || connectionState === 'disconnected') return undefined;
+		if (!settingsLoaded || !user?.Id) return undefined;
+		if (connectionState === 'disconnected') {
+			setSetupWizardChecked(true);
+			return undefined;
+		}
 		let cancelled = false;
 		(async () => {
 			const activeServer = await getActiveServer().catch(() => null);
 			const run = await shouldRunSetupWizard(activeServer?.id, serverUrl, user.Id);
-			if (!cancelled && run) setSetupWizardActive(true);
+			if (cancelled) return;
+			if (run) setSetupWizardActive(true);
+			setSetupWizardChecked(true);
 		})();
 		return () => {
 			cancelled = true;
@@ -868,6 +899,15 @@ const AppContent = (props) => {
 	const timesUpRef = useRef(false);
 	timesUpRef.current = timesUp;
 
+	// Every start of a TV channel asks here, whoever starts it: a home row, search, the guide or a
+	// server play command. Kids mode and an open gate refuse it.
+	const channelGuardRef = useRef(null);
+	channelGuardRef.current = {
+		kidsMode: isKidsMode(settings),
+		gateActive: !isAuthenticated || pinPending || timesUp || setupWizardActive
+	};
+	const channelAllowed = useCallback(() => channelStartAllowed(channelGuardRef.current), []);
+
 	// What was refused while the hours were closed is allowed again once they open.
 	useEffect(() => {
 		if (!timesUp) jellyfinApi.clearAccessDenied();
@@ -962,10 +1002,6 @@ const AppContent = (props) => {
 			removeVisibilityHandler = setupVisibilityHandler(handleVisibilityHidden, handleVisibilityVisible);
 		}).catch(() => {});
 
-		if (isTizen()) {
-			import('@moonfin/platform-tizen/smarthub').then(m => m.initSmartHub()).catch(() => {});
-		}
-
 		cleanupHandlersRef.current = () => {
 			window.removeEventListener('beforeunload', handleBeforeUnload);
 			window.removeEventListener('pagehide', handlePageHide);
@@ -995,14 +1031,28 @@ const AppContent = (props) => {
 	}, [user?.Id, isAuthenticated]);
 
 
+	// The fast pages are signed in already, also when the settings ask for a sign-in at each start.
+	const [resuming, setResuming] = useState(fromFastPages);
 	useEffect(() => {
-		if (!isLoading && !authChecked) {
+		if (!resuming || isLoading || !settingsLoaded) return;
+		if (isAuthenticated || autoLoginOf(settings) !== 'disabled') {
+			setResuming(false);
+			return;
+		}
+		getActiveServer()
+			.then((account) => account && switchUser(account.serverId, account.userId))
+			.catch(() => {})
+			.then(() => setResuming(false));
+	}, [resuming, isLoading, settingsLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+	useEffect(() => {
+		if (!isLoading && !authChecked && !resuming) {
 			setAuthChecked(true);
 			if (isAuthenticated) {
 				setPanelIndex(PANELS.BROWSE);
 			}
 		}
-	}, [isLoading, isAuthenticated, authChecked]);
+	}, [isLoading, isAuthenticated, authChecked, resuming]);
 
 	// Losing the sign-in mid-session (Silo ended the login after a password change, or the server refused the token)
 	// goes back to sign-in, as Moonfin Core does. Otherwise the screen stayed up making requests nobody could answer.
@@ -1026,7 +1076,7 @@ const AppContent = (props) => {
 	const navigateTo = useCallback((panel, addToHistory = true) => {
 		// A Quick Look drawer open over this panel comes back with it, without starting play again.
 		const drawer = quickLookRef.current;
-		if (addToHistory && panelIndex !== PANELS.LOGIN) {
+		if (addToHistory && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.YOUTUBE) {
 			const entry = drawer ? {panel: panelIndex, quickLook: {...drawer, autoPlay: false}} : panelIndex;
 			setPanelHistory(prev => {
 				const newHistory = [...prev, entry];
@@ -1138,9 +1188,32 @@ const AppContent = (props) => {
 		selectionRef.current += 1;
 	}, [panelIndex, quickLookShown]);
 
+	const [launchStep, setLaunchStep] = useState('waiting');
+	const leftRef = useRef(false);
+	const leave = useCallback(() => {
+		if (leftRef.current) return;
+		leftRef.current = true;
+		onExit();
+	}, [onExit]);
+	const signInOnly = launch?.type === 'login';
+	// The root is only passed through on the way to the launched page and back, so it isn't drawn.
+	const rootHidden = Boolean(onExit) && isAuthenticated && launch?.type !== 'now' && launchStep !== 'stay';
+	const atRoot = panelIndex === PANELS.BROWSE;
+	const overlayOpen = showExitDialog || syncPlayDialogOpen || showAccountModal || showServerMessages || showSettingsPanel ||
+		quickLookShown || showShuffleOverlay || Boolean(photoViewerItem) || Boolean(reading) || Boolean(unreadableBook);
+	const leavesOnBack = Boolean(onExit) && !signInOnly && !setupWizardActive && launchStep !== 'open';
+	const leavesAtRoot = Boolean(onExit) && launch?.type === 'now' && panelIndex === PANELS.BROWSE && !overlayOpen && !updateInfo;
+
 	const remoteAppRef = useRef(null);
 	useEffect(() => {
 		const handleKeyDown = (e) => {
+			if ((leavesOnBack || leavesAtRoot) && !isTvKeyboardVisible() && (isBackKey(e) || isExitKey(e))) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (isBackKey(e) && itemMenuBackRef.current?.()) return;
+				leave();
+				return;
+			}
 			// An arrow press means the user is done pointing. Spotlight flips
 			// this itself, but its window listener sits behind components that
 			// stop propagation, and a set pointer flag makes every programmatic
@@ -1248,6 +1321,10 @@ const AppContent = (props) => {
 					return;
 				}
 
+				if (panelIndex === PANELS.YOUTUBE) {
+					handleBack();
+					return;
+				}
 				if (panelIndex === PANELS.BROWSE || panelIndex === PANELS.LOGIN) {
 					// Sign-in walks its own screens, and home returns a scrolled row
 					// list to the top, before back means exit
@@ -1277,7 +1354,7 @@ const AppContent = (props) => {
 
 		window.addEventListener('keydown', handleKeyDown, true);
 		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, watchPartyOpen, closeWatchParty, handleCopyPickClosed]);
+	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, watchPartyOpen, closeWatchParty, handleCopyPickClosed, leavesOnBack, leavesAtRoot, leave]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	// The account stays saved, so it can be chosen again from the picker once its hours are back.
 	const handleTimesUpSwitchUser = useCallback(() => {
@@ -1314,11 +1391,12 @@ const AppContent = (props) => {
 
 	// The guide hands over its lineup, in its own order, for the player's channel carousel.
 	const handlePlayChannel = useCallback((channel, lineup) => {
+		if (!channelAllowed()) return;
 		setPlayingItem(channel);
 		setPlaybackOptions(lineup?.length ? {liveTvChannels: lineup} : null);
 		setIsResume(false);
 		navigateTo(PANELS.PLAYER);
-	}, [navigateTo]);
+	}, [navigateTo, channelAllowed]);
 
 	const openFullPage = useCallback((item) => {
 		if (panelIndex === PANELS.DETAILS && selectedItem) {
@@ -1405,20 +1483,63 @@ const AppContent = (props) => {
 
 	const handleAutoPlayed = useCallback(() => setDetailsAutoPlay(false), []);
 
+	// The fast pages take the tiles themselves and open them as a launch.
 	useEffect(() => {
+		if (fromFastPages) {
+			startTileRead = true;
+			return undefined;
+		}
 		const onDeepLink = (e) => setDeepLink(e.detail || null);
 		window.addEventListener('moonfin:deepLink', onDeepLink);
-		return () => window.removeEventListener('moonfin:deepLink', onDeepLink);
-	}, []);
+		let cancelled = false;
+		let readTile = null;
+		if (isTizen()) {
+			import('@moonfin/platform-tizen/smarthub').then(({handleDeepLink}) => {
+				if (cancelled) return;
+				readTile = handleDeepLink;
+				window.addEventListener('appcontrol', readTile);
+				if (!startTileRead) readTile();
+				startTileRead = true;
+			}).catch(() => {});
+		}
+		return () => {
+			cancelled = true;
+			window.removeEventListener('moonfin:deepLink', onDeepLink);
+			if (readTile) window.removeEventListener('appcontrol', readTile);
+		};
+	}, [fromFastPages]);
+
+	useEffect(() => {
+		if (!isTizen() || !isAuthenticated) return undefined;
+		let cancelled = false;
+		let timer = null;
+		Promise.all([import('@moonfin/platform-tizen/smarthub'), import('@moonfin/platform-tizen/deviceProfile')]).then(([{runSmartViewUpdate}, {detectTizenVersion}]) => {
+			if (cancelled || detectTizenVersion() <= 3) return;
+			const update = () => {
+				smartHubUpdatedAt = Date.now();
+				runSmartViewUpdate();
+			};
+			if (Date.now() - smartHubUpdatedAt >= SMART_HUB_MS) update();
+			timer = setInterval(update, SMART_HUB_MS);
+		}).catch(() => {});
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [isAuthenticated]);
+
+	const openTile = (tile) => {
+		if (tile.serverId && user.ServerId && tile.serverId !== user.ServerId) return;
+		handleSelectItem({Id: tile.id, Type: tile.type === 'episode' ? 'Episode' : 'Movie'}, settings.continueWatchingDefaultAction === 'play');
+	};
 
 	// The tiles are Continue Watching and Next Up, so they go where those cards go on Home. A tile
 	// left from another server is dropped.
 	useEffect(() => {
 		if (!deepLink?.id || !isAuthenticated || !settingsLoaded || !user || pinPending || timesUp) return;
 		setDeepLink(null);
-		if (deepLink.serverId && user.ServerId && deepLink.serverId !== user.ServerId) return;
-		handleSelectItem({Id: deepLink.id, Type: deepLink.type === 'episode' ? 'Episode' : 'Movie'}, settings.continueWatchingDefaultAction === 'play');
-	}, [deepLink, isAuthenticated, settingsLoaded, user, pinPending, timesUp, handleSelectItem, settings.continueWatchingDefaultAction]);
+		openTile(deepLink);
+	}, [deepLink, isAuthenticated, settingsLoaded, user, pinPending, timesUp, handleSelectItem, settings.continueWatchingDefaultAction]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const handleViewPhoto = useCallback((item, siblings, source) => {
 		photoReturnRef.current = source?.noteReturn || null;
@@ -1545,7 +1666,7 @@ const AppContent = (props) => {
 					channels = null;
 				}
 				const firstChannel = channels?.Items?.[0];
-				if (firstChannel) {
+				if (firstChannel && channelAllowed()) {
 					setPlayingItem(firstChannel);
 					setPlaybackOptions(null);
 					setIsResume(false);
@@ -1567,7 +1688,7 @@ const AppContent = (props) => {
 		setGenreFilter(null);
 		setStudioFilter(null);
 		navigateTo(PANELS.LIBRARY);
-	}, [api, navigateTo, settings.liveTvSkipGuide]);
+	}, [api, navigateTo, settings.liveTvSkipGuide, channelAllowed]);
 
 	// A studio on a title from another server in unified mode is browsed on that server, as a genre is.
 	const handleSelectStudio = useCallback((studioName, sourceItem) => {
@@ -1603,6 +1724,7 @@ const AppContent = (props) => {
 			openBook(item);
 			return;
 		}
+		if (isLiveTvChannel(item) && !channelAllowed()) return;
 		// Music left playing behind the screens reports its stop before the new item opens.
 		if (backgroundMusic) await remoteControl.releasePlayer();
 		// Plex and Silo have no SyncPlay, and a watch party's room isn't a Jellyfin group, so neither joins nor opens one.
@@ -1616,7 +1738,7 @@ const AppContent = (props) => {
 		setPlaybackOptions(options || null);
 		setIsResume(!!resume);
 		navigateTo(PANELS.PLAYER);
-	}, [navigateTo, isSyncPlayInGroup, openSyncPlay, serverType, settings.syncplayAutoOpen, settings.syncplayEnabled, syncPlaySetNewQueue, backgroundMusic, openBook, watchPartyRoom]);
+	}, [navigateTo, isSyncPlayInGroup, openSyncPlay, serverType, settings.syncplayAutoOpen, settings.syncplayEnabled, syncPlaySetNewQueue, backgroundMusic, openBook, watchPartyRoom, channelAllowed]);
 
 	const handlePlay = useCallback(async (item, resume, options) => {
 		const copy = await pickMergedCopy(item);
@@ -1903,7 +2025,7 @@ const AppContent = (props) => {
 	// Opens the messages window for messages the admin marked as open the window.
 	// Nothing else opens on its own, and playback is left alone until it ends.
 	useEffect(() => {
-		if (!isAuthenticated || panelIndex === PANELS.PLAYER || pendingPopups.length === 0) return;
+		if (!isAuthenticated || panelIndex === PANELS.PLAYER || panelIndex === PANELS.YOUTUBE || pendingPopups.length === 0) return;
 		markPopupsRead();
 		setShowServerMessages(true);
 	}, [isAuthenticated, panelIndex, pendingPopups, markPopupsRead]);
@@ -2074,10 +2196,12 @@ const AppContent = (props) => {
 	// at this one's resume point, and a run of items plays as a queue of the kind the first one is.
 	// Over a player already running, the new item takes its place the way the next one would.
 	const playFromRemote = useCallback(async (itemIds, options) => {
+		const links = youTubeLinkRef.current;
 		const loaded = await Promise.all(itemIds.map((id) => api.getItem(id).catch(() => null)));
 		const items = loaded.filter(Boolean);
-		if (!items.length || !options.isCurrent()) return;
+		if (!items.length || !options.isCurrent() || links !== youTubeLinkRef.current) return;
 		const item = items[Math.min(Math.max(options.startIndex, 0), items.length - 1)];
+		if (isLiveTvChannel(item) && !channelAllowed()) return;
 		const queue = items.filter((entry) => isAudioItem(entry) === isAudioItem(item));
 		const playOptions = {
 			startPositionTicks: options.startPositionTicks || 0,
@@ -2091,11 +2215,11 @@ const AppContent = (props) => {
 			return;
 		}
 		await remoteControl.releasePlayer();
-		if (!options.isCurrent()) return;
+		if (!options.isCurrent() || links !== youTubeLinkRef.current) return;
 		setPlayingItem(item);
 		setPlaybackOptions(playOptions);
 		setIsResume(false);
-	}, [api, panelIndex, handlePlay]);
+	}, [api, panelIndex, handlePlay, channelAllowed]);
 
 	// Queued from another client onto what's playing, music onto the playlist and video onto the
 	// queue, so what comes next follows the same order it would if it had been queued here.
@@ -2122,7 +2246,58 @@ const AppContent = (props) => {
 		document.activeElement?.blur?.();
 		setShowSettingsPanel(false);
 	};
+	// A shared YouTube link. `key` tells a newer link from one still waiting on the player.
+	const [youTube, setYouTube] = useState(null);
+	// The long press menu, or the dialog one of its entries opened.
+	const closeItemMenu = () => {
+		for (let i = 0; i < 3 && itemMenuBackRef.current?.(); i++);
+	};
+	const openYouTube = async (link) => {
+		const key = ++youTubeLinkRef.current;
+		const from = {panel: panelIndex, item: playingItem};
+		clearForRemote();
+		closeItemMenu();
+		setPhotoViewerItem(null);
+		setReading(null);
+		setUnreadableBook(null);
+		setShowShuffleOverlay(false);
+		setShowExitDialog(false);
+		setShowAccountModal(false);
+		setShowServerMessages(false);
+		if (syncPlayDialogOpen) closeSyncPlay();
+		if (updateInfo) dismissUpdate();
+		try {
+			await remoteControl.releasePlayer();
+		} catch (error) {
+			console.warn('[App] Releasing the player failed:', error);
+		}
+		if (key !== youTubeLinkRef.current) return;
+		// Again, for a dialog that had a level of its own to step out of first.
+		closeItemMenu();
+		remoteAppRef.current.showYouTube({...link, key}, from);
+	};
 	remoteAppRef.current = {
+		playYouTube: (link) => {
+			if (!channelAllowed() || document.hidden ||
+				[PANELS.LOGIN, PANELS.ADD_SERVER, PANELS.ADD_USER].includes(panelIndex)) return false;
+			openYouTube(link);
+			return true;
+		},
+		showYouTube: (video, from) => {
+			// The link gives way once the viewer or another client has gone elsewhere, or a gate has
+			// opened. A player it already released must not stay behind.
+			if (panelIndex !== from.panel || playingItem !== from.item || !channelAllowed()) {
+				if (from.item && playingItem === from.item) handlePlayerEnd();
+				return;
+			}
+			setPlayingItem(null);
+			setPlaybackOptions(null);
+			setIsResume(false);
+			setIsPlayerPaused(false);
+			setMusicInBackground(false);
+			setYouTube(video);
+			navigateTo(PANELS.YOUTUBE, panelIndex !== PANELS.PLAYER);
+		},
 		notifyInteraction: dismissScreensaver,
 		wakeScreensaver,
 		goToSearch: (search) => {
@@ -2143,6 +2318,52 @@ const AppContent = (props) => {
 	};
 
 	useEffect(() => remoteControl.setAppControls(remoteAppRef), []);
+
+	const openLaunch = () => {
+		switch (launch.type) {
+			case 'channel':
+				return handlePlayChannel(launch.channel, launch.lineup);
+			case 'play':
+				return handlePlay(launch.item, launch.resume, launch.options);
+			case 'library': {
+				const library = findLibrary(libraries, launch.name);
+				return library && handleSelectLibrary(library);
+			}
+			case 'search':
+				return handleOpenSearch();
+			case 'settings':
+				return handleOpenSettings();
+			case 'tile':
+				return openTile(launch.tile);
+			case 'remote':
+				return remoteAppRef.current[launch.name]?.(...launch.args);
+			default:
+				return undefined;
+		}
+	};
+	const launchReady = Boolean(launch) && launchStep === 'waiting' && atRoot && isAuthenticated && settingsLoaded && authChecked &&
+		Boolean(user?.Id) && !pinPending && !timesUp && setupWizardChecked && !setupWizardActive &&
+		(launch.type !== 'library' || libraries.length > 0);
+	useEffect(() => {
+		if (!launchReady) return;
+		if (signInOnly) {
+			// The fast pages don't take a profile with a PIN. Leaving would only ask for the PIN again.
+			setLaunchStep(isSignInPinEnabled(signInPin) ? 'stay' : 'open');
+			return;
+		}
+		setLaunchStep('sent');
+		// A link that was accepted opens its page a moment later. Anything else has opened by now, or never will.
+		Promise.resolve(openLaunch()).catch(() => {}).then((result) => {
+			if (result !== true) setLaunchStep('open');
+		});
+	}, [launchReady]); // eslint-disable-line react-hooks/exhaustive-deps
+	useEffect(() => {
+		if (launchStep === 'sent' && !atRoot) setLaunchStep('open');
+	}, [launchStep, atRoot]);
+	const launchLeft = rootHidden && launchStep === 'open' && atRoot && !overlayOpen;
+	useEffect(() => {
+		if (launchLeft) leave();
+	}, [launchLeft, leave]);
 
 	const [seerrRequestsTab, setSeerrRequestsTab] = useState('requests');
 
@@ -2444,7 +2665,9 @@ const AppContent = (props) => {
 	const hasLiveTv = libraries.some(isLiveTvLibrary);
 
 	const showNavBar = panelIndex !== PANELS.LOGIN &&
+		!(rootHidden && atRoot) &&
 		panelIndex !== PANELS.PLAYER &&
+		panelIndex !== PANELS.YOUTUBE &&
 		panelIndex !== PANELS.GAME_PLAYER &&
 		panelIndex !== PANELS.GAMES &&
 		panelIndex !== PANELS.GAME_SYSTEM &&
@@ -2491,6 +2714,7 @@ const AppContent = (props) => {
 
 	return (
 		<div className={css.app} {...props}>
+			{rootHidden && atRoot && !overlayOpen && <div className={css.loading}><LoadingSpinner /></div>}
 			{showNavBar && settings.navbarPosition === 'left' ? (
 				<Suspense fallback={null}>
 					<SideNav {...navProps} hideForTrailer={trailerHidesChrome} />
@@ -2729,6 +2953,8 @@ const AppContent = (props) => {
 								/>
 							)}
 						</Panel>
+						{/* The YouTube player's place, drawn after the panels like the player. */}
+						<Panel />
 					</Panels>
 				</Suspense>
 				{/* Its own boundary, so a screen loading for the first time can't swap out music playing behind it. */}
@@ -2760,10 +2986,20 @@ const AppContent = (props) => {
 							onPausedChange={setIsPlayerPaused}
 						/>
 					)}
+					{panelIndex === PANELS.YOUTUBE && youTube && (
+						<YouTubePlayer
+							key={youTube.key}
+							videoId={youTube.videoId}
+							startSeconds={youTube.startSeconds}
+							seekStep={settings.seekStep}
+							onClose={handleBack}
+						/>
+					)}
 				</Suspense>
 				{/* Covered screens hide Home rather than unmount it, so going back is instant and lands on
 				the same card. It's let go at sign in and during playback, which wants the memory. */}
-				{panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.GAME_PLAYER && (
+				{!rootHidden && panelIndex !== PANELS.LOGIN && panelIndex !== PANELS.PLAYER && panelIndex !== PANELS.GAME_PLAYER &&
+					panelIndex !== PANELS.YOUTUBE && (
 					<HomeLayer style={panelIndex === PANELS.BROWSE ? null : hiddenStyle}>
 						<Browse
 							onSelectItem={handleSelectItem}
@@ -2938,7 +3174,7 @@ const AppContent = (props) => {
 			/>
 			{/* Home only, and unmounted under the screensaver and the full screen overlays so it
 			never keeps animating behind them. */}
-			{panelIndex === PANELS.BROWSE && !showScreensaver && !showShuffleOverlay &&
+			{!rootHidden && panelIndex === PANELS.BROWSE && !showScreensaver && !showShuffleOverlay &&
 				!photoViewerItem && !reading && (
 				<SeasonalTheme theme={settings.seasonalTheme} density={settings.seasonalDensity} follower={settings.seasonalFollower} />
 			)}
@@ -2985,7 +3221,11 @@ try {
 // app boots into is fetched, since a language change reloads the app and bundling
 // every locale eagerly would add megabytes to main.js. ilib keys use underscores
 // and path segments, so pt-BR becomes strings_pt_BR.
-const localeContext = require.context('../../resources', true, /^\.[\/][^/]+\/strings\.json$/, 'lazy');
+// Only the bundler offers require.context: under Jest there is no locale to preload.
+let localeContext = null;
+try {
+	localeContext = require.context('../../resources', true, /^\.[\/][^/]+\/strings\.json$/, 'lazy');
+} catch (e) { /* not bundled */ }
 
 // ilib merges root, then language, then language-region, so a regional locale
 // needs its base language loaded alongside it for anything the region file
@@ -2999,7 +3239,7 @@ const localeChain = (locale) => {
 export const localeStringsReady = Promise.all(
 	localeChain(storedLocale).map((dir) => {
 		const key = './' + dir + '/strings.json';
-		if (localeContext.keys().indexOf(key) === -1) return null;
+		if (!localeContext || localeContext.keys().indexOf(key) === -1) return null;
 		return localeContext(key).then((strings) => {
 			ilib.data['strings_' + dir.replace('-', '_')] = strings.default || strings;
 		}, () => {
@@ -3023,6 +3263,9 @@ const AppBase = (props) => (
 		</AuthProvider>
 	</SettingsProvider>
 );
+
+// The app below its providers, for tests that drive real dispatch with the providers mocked.
+export {AppContent};
 
 const AppThemed = ThemeDecorator(AppBase);
 const App = (props) => <AppThemed {...props} locale={storedLocale} />;

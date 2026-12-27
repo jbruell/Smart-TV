@@ -264,6 +264,9 @@ export const defaultSettings = {
 	kidsPinLockedUntil: 0,
 	serverSortBy: 'name',
 	exitConfirmation: true,
+	fastStart: true,
+	// 'one' shows a collection as one poster in the fast library, 'each' every title.
+	fastCollections: 'one',
 	updateNotificationsEnabled: true,
 	navbarPosition: 'top',
 	// A value this app doesn't know draws classic.

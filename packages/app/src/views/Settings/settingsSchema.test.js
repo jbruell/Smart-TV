@@ -465,3 +465,16 @@ describe('the Seerr notification choices', () => {
 		expect(toggleNotificationPref).toHaveBeenCalledWith('notifyOnIssues');
 	});
 });
+
+describe('collections in the fast libraries', () => {
+	test('one poster is the default, next to the fast start page and only while that is on', () => {
+		const all = allRows().map((entry) => entry.row);
+		const row = all[all.findIndex((entry) => entry.key === 'fastStart') + 1];
+		expect(row).toMatchObject({kind: KIND.OPTION, key: 'fastCollections'});
+		expect(row.options().map((option) => option.value)).toEqual(['one', 'each']);
+		expect(row.when({isTizen: true, settings: {}})).toBe(true);
+		expect(row.when({isTizen: true, settings: {fastStart: false}})).toBe(false);
+		expect(row.when({isTizen: false, settings: {}})).toBe(false);
+		expect(defaultSettings).toMatchObject({fastCollections: 'one', groupItemsIntoCollections: false});
+	});
+});

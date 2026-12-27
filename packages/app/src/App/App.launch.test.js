@@ -8,10 +8,8 @@ const mockExitApp = jest.fn();
 const mockApp = {ref: null};
 const mockYouTube = {props: null, mounts: 0};
 const mockTimer = {enabled: null, dismiss: jest.fn()};
-const mockMenu = {open: false};
 const mockSettingsPanel = {onClose: null};
 const mockWizard = {run: false, done: null};
-const mockLibrary = {props: null};
 const mockBrowse = {mounts: 0};
 const mockReleasePlayer = jest.fn(() => Promise.resolve());
 const mockTizen = {on: false};
@@ -122,14 +120,7 @@ jest.mock('../components/ComicViewer', () => mockStub('comic'));
 jest.mock('../components/EpubReader', () => mockStub('epub'));
 jest.mock('../components/PdfReader', () => mockStub('pdf'));
 jest.mock('../components/ExitDialog', () => ({__esModule: true, default: ({open}) => (open ? <div data-testid="exit-dialog" /> : null)}));
-jest.mock('../components/ItemContextMenu', () => ({ItemMenuProvider: ({children, backRef}) => {
-	backRef.current = () => {
-		const open = mockMenu.open;
-		mockMenu.open = false;
-		return open;
-	};
-	return children;
-}}));
+jest.mock('../components/ItemContextMenu', () => ({ItemMenuProvider: ({children}) => children}));
 jest.mock('../components/LoadingSpinner', () => mockStub('spinner'));
 jest.mock('../components/NavBar', () => mockStub('navbar'));
 jest.mock('../components/NoConnection/NoConnection', () => mockStub('noconn'));
@@ -155,10 +146,7 @@ jest.mock('../views/Browse', () => ({__esModule: true, default: () => {
 	mockBrowse.mounts++;
 	return <div data-testid="browse" />;
 }}));
-jest.mock('../views/Library', () => ({__esModule: true, default: (props) => {
-	mockLibrary.props = props;
-	return <div data-testid="library" />;
-}}));
+jest.mock('../views/Library', () => mockStub('library'));
 jest.mock('../views/SetupWizard', () => ({__esModule: true, default: ({onDone}) => {
 	mockWizard.done = onDone;
 	return <div data-testid="wizard" />;
@@ -188,6 +176,7 @@ jest.mock('../views/YouTubePlayer', () => {
 
 // After the mocks.
 const {AppContent} = require('./App');
+const {installRemoteHelpKeys} = require('../components/RemoteHelp/remoteHelpKeys');
 const {defaultSettings} = require('../context/defaultSettings');
 const {SETTINGS_SCHEMA} = require('../views/Settings/settingsSchema');
 
@@ -244,7 +233,6 @@ beforeEach(() => {
 	mockGates.timesUp = false;
 	mockExitApp.mockClear();
 	onExit.mockClear();
-	mockMenu.open = false;
 	mockTizen.on = false;
 	mockSmartHub.tile = null;
 	mockSmartHub.update.mockClear();
@@ -258,7 +246,6 @@ beforeEach(() => {
 const CHANNEL = {Id: 'c1', Name: 'One', Type: 'TvChannel'};
 const LINEUP = [CHANNEL, {Id: 'c2', Name: 'Two', Type: 'TvChannel'}];
 const TUNE = {type: 'channel', channel: CHANNEL, lineup: LINEUP};
-const LIBRARIES = [{Id: 'l1', Name: 'Anime', CollectionType: 'tvshows'}, {Id: 'l2', Name: 'Shows', CollectionType: 'tvshows'}];
 
 const TILE = {id: 'm5', type: 'movie', serverId: 's1'};
 
@@ -295,19 +282,39 @@ test('a channel opens in the player, and its end leaves the app without a look a
 	expect(mockBrowse.mounts).toBe(0);
 });
 
-test('Home itself shows for "now", and RETURN leaves it without a question', async () => {
-	await mount({type: 'now'});
-	expect(screen.getByTestId('browse')).toBeTruthy();
-	expect(onExit).not.toHaveBeenCalled();
-	await press(BACK);
-	expect(onExit).toHaveBeenCalledTimes(1);
-	expect(screen.queryByTestId('exit-dialog')).toBeNull();
+test('the player may take a channel with its lineup, and nothing takes the remote from an overlay', async () => {
+	const overPlayer = {attach: jest.fn(), changed: jest.fn()};
+	const withOver = () => <AppContent launch={TUNE} onExit={onExit} overPlayer={overPlayer} />;
+	view = render(withOver());
+	await flush();
+	await flush();
+	expect(mockPlayer.props.overPlayer).toBe(overPlayer);
+	const other = {Id: 'c8', Name: 'Eight', Type: 'TvChannel'};
+	await act(async () => mockPlayer.props.onPlayNext(other, {lineup: [other, CHANNEL]}));
+	expect(mockPlayer.props).toMatchObject({item: other, liveTvChannels: [other, CHANNEL]});
+	await act(async () => mockPlayer.props.onPlayNext(CHANNEL));
+	expect(mockPlayer.props).toMatchObject({item: CHANNEL, liveTvChannels: [other, CHANNEL]});
+
+	const remote = new window.EventTarget();
+	installRemoteHelpKeys(remote);
+	const pressHelp = () => act(async () => {
+		remote.dispatchEvent(Object.assign(new window.Event('keydown'), {keyCode: 10146}));
+	});
+	await pressHelp();
+	expect(mockPlayer.props.overPlayer).toBeNull();
+	await pressHelp();
+	expect(mockPlayer.props.overPlayer).toBe(overPlayer);
 });
 
-test('EXIT leaves Home too', async () => {
-	await mount({type: 'now'});
-	await press(EXIT);
-	expect(onExit).toHaveBeenCalledTimes(1);
+test('a profile that may not watch TV gets no channel from the lists over the player', async () => {
+	const overPlayer = {attach: jest.fn(), changed: jest.fn()};
+	setSettings({kidsModeEnabled: true});
+	view = render(<AppContent launch={{type: 'play', item: {Id: 'm1', Type: 'Movie'}}} onExit={onExit} overPlayer={overPlayer} />);
+	await flush();
+	await flush();
+	expect(mockPlayer.props.overPlayer).toBeNull();
+	await act(async () => mockPlayer.props.onPlayNext(CHANNEL, {lineup: LINEUP}));
+	expect(mockPlayer.props.item.Id).toBe('m1');
 });
 
 const renderAlone = async () => {
@@ -395,35 +402,19 @@ test('RETURN before the page is open leaves the app', async () => {
 	expect(onExit).toHaveBeenCalledTimes(1);
 });
 
-test('a library is found by its name or its kind, and RETURN leaves from it', async () => {
-	mockAuth.api.getLibraries = () => Promise.resolve({Items: LIBRARIES});
-	await mount({type: 'library', name: 'TV Shows'});
-	expect(mockLibrary.props.library.Id).toBe('l2');
-	await press(BACK);
+test.each(['library', 'search', 'now'])('the fast pages have their own page for "%s", so the app leaves at once', async (type) => {
+	await mount({type, name: 'Anime'});
 	expect(onExit).toHaveBeenCalledTimes(1);
-	view.unmount();
-	await mount({type: 'library', name: 'Anime'});
-	expect(mockLibrary.props.library.Id).toBe('l1');
+	expect(mockBrowse.mounts).toBe(0);
 });
 
-test('a library that is not there leaves at once', async () => {
-	mockAuth.api.getLibraries = () => Promise.resolve({Items: [{Id: 'l3', Name: 'Music'}]});
-	await mount({type: 'library', name: 'Anime'});
-	expect(onExit).toHaveBeenCalledTimes(1);
-});
-
-test('search and settings leave when they close', async () => {
-	await mount({type: 'search'});
-	expect(screen.getByTestId('search')).toBeTruthy();
-	await press(BACK);
-	expect(onExit).toHaveBeenCalledTimes(1);
-	view.unmount();
+test('settings leave when they close', async () => {
 	await mount({type: 'settings'});
 	expect(screen.getByTestId('settingsPanel')).toBeTruthy();
-	expect(onExit).toHaveBeenCalledTimes(1);
+	expect(onExit).not.toHaveBeenCalled();
 	await act(async () => mockSettingsPanel.onClose());
 	await flush();
-	expect(onExit).toHaveBeenCalledTimes(2);
+	expect(onExit).toHaveBeenCalledTimes(1);
 });
 
 test('a shared YouTube link plays, and closing it leaves', async () => {
@@ -442,16 +433,6 @@ test('after a sign-in the app gives way to the fast pages', async () => {
 	expect(onExit).not.toHaveBeenCalled();
 	signIn();
 	await update({type: 'login'});
-	expect(onExit).toHaveBeenCalledTimes(1);
-});
-
-test('RETURN closes an open item menu on the root before it leaves', async () => {
-	await mount({type: 'now'});
-	mockMenu.open = true;
-	await press(BACK);
-	expect(mockMenu.open).toBe(false);
-	expect(onExit).not.toHaveBeenCalled();
-	await press(BACK);
 	expect(onExit).toHaveBeenCalledTimes(1);
 });
 

@@ -120,7 +120,7 @@ const getRootFontSizePx = () => {
  * playback. AVPlay renders on a platform multimedia layer BEHIND the web engine;
  * the web layer must be transparent in the video area for the content to show through.
  */
-const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialSubtitleIndex, initialStartPositionTicks, initialQuality, forceTranscode, onEnded, onBack, onGuide, onHome, onPlayNext, onSelectPerson, audioPlaylist, videoQueue, liveTvChannels, onPausedChange, background, onBackground}) => {
+const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialSubtitleIndex, initialStartPositionTicks, initialQuality, forceTranscode, onEnded, onBack, onGuide, onHome, onPlayNext, onSelectPerson, audioPlaylist, videoQueue, liveTvChannels, onPausedChange, background, onBackground, overPlayer}) => {
 	const {settings, updateSetting} = useSettings();
 	const {isInGroup, lastCommand} = useSyncPlay();
 	const syncPlayCommandRef = useRef(false);
@@ -295,6 +295,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const currentUrlRef = useRef(null);
 	const suspendedRef = useRef(null);
 	const loadGenerationRef = useRef(0);
+	const switchTurnRef = useRef(0);
 	const reloadPlaybackRef = useRef(null);
 	// re-arms server reporting when playback resumes after a background stop
 	const resumeReportingRef = useRef(null);
@@ -1857,13 +1858,16 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (episode.Id === item.Id) return;
 		stopTimeUpdatePolling();
 		const generation = loadGenerationRef.current;
+		const turn = ++switchTurnRef.current;
 		await playback.reportStop(positionRef.current);
+		// The last choice wins, also when the channel chosen before it began to load during the stop.
+		if (turn !== switchTurnRef.current) return;
 		// the ended event can load the next one during the stop, leave its player alone
-		if (generation !== loadGenerationRef.current) return;
+		if (!isLiveTV && generation !== loadGenerationRef.current) return;
 		cleanupAVPlay();
 		avplayReadyRef.current = false;
 		onPlayNext(episode, options);
-	}, [onPlayNext, stopTimeUpdatePolling, item.Id]);
+	}, [onPlayNext, stopTimeUpdatePolling, item.Id, isLiveTV]);
 
 	const cinemaSkip = useCinemaSkip({
 		item, videoQueue, duration, controlsVisible, activeModal,
@@ -1873,7 +1877,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const {active: cinemaSkipActive, update: updateCinemaSkip} = cinemaSkip;
 
 	const handleGroupChange = useCallback((key) => updateSetting('liveTvGuideFilter', key), [updateSetting]);
-	const {carouselOpenRef, openCarousel, stepChannel, stepGroup, markChannelPlaying, refreshRecordings, carouselProps} = useChannelCarousel({
+	const {carouselOpenRef, openCarousel, stepChannel, stepGroup, switchTo, notice: channelNotice, markChannelPlaying, refreshRecordings, carouselProps} = useChannelCarousel({
 		item, isLiveTV, liveTvChannels, sortBy: settings.liveTvChannelSortBy, groupKey: settings.liveTvGuideFilter,
 		error, controlsVisible, showControls, hideControls, setFocusRow,
 		onSwitchChannel: onPlayNextWithCleanup, onGroupChange: handleGroupChange
@@ -2094,6 +2098,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// ==============================
 	const teardownPlayback = useCallback(async () => {
 		loadGenerationRef.current++;
+		switchTurnRef.current++;
 		cancelNextEpisodeCountdown();
 		stopTimeUpdatePolling();
 		await playback.reportStop(positionRef.current);
@@ -3109,6 +3114,34 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	}, [isInGroup, isBuffering, readyGate, syncPlaySample]);
 
 	// ==============================
+	// Lists of the fast page over the player
+	// ==============================
+	const channelMessage = channelNotice?.message || null;
+	const busy = Boolean(activeModal || carouselProps || askStillWatching || skipPromptShown || showSkipCredits || showNextEpisode ||
+		cinemaSkip.shown || isAudioMode || item.MediaType === 'Audio' || background);
+	const overRef = useRef(null);
+	overRef.current = {
+		state: {item, isLiveTV, paused: isPaused, error: channelMessage, busy, controls: controlsVisible},
+		play: (channel, lineup) => (isLiveTV ? switchTo(channel, lineup) : onPlayNextWithCleanup(channel, {lineup})),
+		pause: error && isLiveTV ? handleRetryChannel : handlePlayPause,
+		controls: () => {
+			setFocusRow('bottom');
+			showControls();
+		},
+		back: handleBack
+	};
+	useEffect(() => overPlayer?.attach({
+		state: () => overRef.current.state,
+		play: (...args) => overRef.current.play(...args),
+		pause: () => overRef.current.pause(),
+		controls: () => overRef.current.controls(),
+		back: () => overRef.current.back()
+	}), [overPlayer]);
+	useEffect(() => overPlayer?.changed(), [overPlayer, item, isPaused, channelMessage, busy, controlsVisible]);
+	// The fast page shows its own bar in live TV.
+	const hasLiveBar = isLiveTV && Boolean(overPlayer);
+
+	// ==============================
 	// Global Key Handler
 	// ==============================
 	useEffect(() => {
@@ -3138,7 +3171,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (e.keyCode === KEYS.PLAY) {
 				e.preventDefault();
 				e.stopPropagation();
-				showControls();
+				if (!hasLiveBar) showControls();
 				if (resumeHeldScrub()) return;
 				const state = avplayGetState();
 				if (state === 'PAUSED' || state === 'READY') handlePlayPause();
@@ -3147,14 +3180,14 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (e.keyCode === KEYS.PAUSE) {
 				e.preventDefault();
 				e.stopPropagation();
-				showControls();
+				if (!hasLiveBar) showControls();
 				if (avplayGetState() === 'PLAYING') handlePlayPause();
 				return;
 			}
 			if (e.keyCode === KEYS.PLAY_PAUSE) {
 				e.preventDefault();
 				e.stopPropagation();
-				showControls();
+				if (!hasLiveBar) showControls();
 				handlePlayPause();
 				return;
 			}
@@ -3189,7 +3222,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (handlePopupKeyDown(e)) return;
 
 			// Up during live playback opens the channel carousel, over the OSD or not.
-			if (isLiveTV && !activeModal && (key === 'ArrowUp' || e.keyCode === 38)) {
+			if (isLiveTV && !hasLiveBar && !activeModal && (key === 'ArrowUp' || e.keyCode === 38)) {
 				e.preventDefault();
 				e.stopPropagation();
 				openCarousel();

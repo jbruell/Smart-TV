@@ -93,6 +93,56 @@ test('picking another channel while a switch is running does nothing', () => {
 	expect(onSwitchChannel).toHaveBeenCalledTimes(1);
 });
 
+describe('switchTo', () => {
+	const channelC = {Id: 'c', Name: 'Channel C', Type: 'TvChannel'};
+	const channelD = {Id: 'd', Name: 'Channel D', Type: 'TvChannel'};
+	const setupPlaying = () => {
+		const player = setup();
+		player.update({item: channelB});
+		act(() => player.result.current.markChannelPlaying());
+		player.onSwitchChannel.mockClear();
+		return player;
+	};
+
+	test('a channel outside the lineup brings its own, and channel up moves on in it', () => {
+		const {result, update, onSwitchChannel} = setupPlaying();
+		act(() => result.current.switchTo(channelC, [channelC, channelD]));
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelC, {lineup: [channelC, channelD]});
+		update({item: channelC});
+		act(() => result.current.markChannelPlaying());
+		act(() => result.current.stepChannel(1));
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelD);
+	});
+
+	test('a channel that does not start hands back to the old channel and its lineup, with its name', () => {
+		const {result, update, onSwitchChannel} = setupPlaying();
+		act(() => result.current.switchTo(channelC, [channelC, channelD]));
+		update({item: channelC});
+		update({error: 'API Error: 500'});
+		expect(result.current.notice.message).toBe('Failed to play Channel C');
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelB);
+		update({item: channelB, error: null});
+		act(() => result.current.markChannelPlaying());
+		act(() => result.current.stepChannel(1));
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelA);
+	});
+
+	test('the last choice wins over a late failure of the one before it, and hands back to what played', () => {
+		jest.useFakeTimers();
+		const {result, update, onSwitchChannel} = setupPlaying();
+		act(() => result.current.switchTo(channelC, [channelC, channelD]));
+		act(() => { jest.advanceTimersByTime(20000); });
+		act(() => result.current.switchTo(channelD, [channelC, channelD]));
+		update({item: channelC, error: 'late'});
+		act(() => { jest.advanceTimersByTime(20000); });
+		expect(onSwitchChannel.mock.calls.map(([channel]) => channel.Id)).toEqual(['c', 'd']);
+		expect(result.current.notice).toBeNull();
+		update({item: channelD});
+		update({error: 'API Error: 500'});
+		expect(onSwitchChannel).toHaveBeenLastCalledWith(channelB);
+	});
+});
+
 test('green makes the next channel group the lineup and plays its first channel', async () => {
 	const news = {Id: 'n', Name: 'News', Type: 'TvChannel', Tags: ['News']};
 	api.getLiveTvChannels.mockResolvedValueOnce({Items: [channelA, channelB, news]});

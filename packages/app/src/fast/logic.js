@@ -9,6 +9,7 @@ export const GUIDE_MS = 36 * 60 * MIN;
 const EXIT_MS = 3000;
 const HOUR = 60 * MIN;
 const NOTICE_MS = 10000;
+const BAR_MS = 4000;
 const NOTICE_LATE_MS = 10 * MIN;
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
 export const PAGES = ['Now', 'Live TV', 'Movies', 'TV Shows', 'Anime', 'Search', 'Settings'];
@@ -264,6 +265,13 @@ const entriesOf = (state) => {
 	return state.names.all;
 };
 
+// The sport event that runs on this channel now.
+const eventOn = (state, channel) => {
+	const program = programAt(state.programs, channel, state.now);
+	return (program && eventsOf(state).find((event) => event.start <= state.now && sameEvent(event, program))) || null;
+};
+const eventOnScreen = (state) => (state.over?.live ? eventOn(state, state.over.item) : null);
+
 const eventName = ({sport, title, teams}) => [sport, ...(teams.length ? [...teams].sort() : [title])].join('|');
 // A day ends at six in the morning.
 const dayOf = ({first}) => timeOn(first - 6 * HOUR);
@@ -291,9 +299,11 @@ export const dueNotice = (state) => {
 		.filter(({event, by}) => by && follow[by.index].p === 3 && !isOldNews(state, event))
 		.sort((a, b) => b.by.score - a.by.score || a.by.index - b.by.index)
 		.map(({event}) => event);
-	if (!due.length) return null;
 	state.noticed = [...state.noticed, ...due.map((event) => ({name: eventName(event), first: event.first, live: event.live}))];
-	state.notice = {event: due[0], more: due.length - 1, until: now + NOTICE_MS};
+	const watched = eventOnScreen(state);
+	const news = due.filter((event) => event !== watched);
+	if (!news.length) return null;
+	state.notice = {event: news[0], more: news.length - 1, until: now + NOTICE_MS};
 	return state.notice;
 };
 export const noticeText = ({follow, notice: {event, more}}) =>
@@ -921,6 +931,8 @@ export const createState = ({
 		// `movies`, `shows` and `actors` are null until they are loaded, `anime` also without such a library.
 		now, channels, programs, movies, shows, anime, next, boxes, details, actors, settings, ...choicesOf(settings), ...choices,
 		startedAt: now, notice: null, noticed: [], ran: [],
+		// The player of the full app and the list over it, and the name of the bouquet that it plays from.
+		over: null, bouquet: undefined,
 		people: {}, others: {}, version: 0, turns: 0, news: [], message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
 		library: 'movies', filters: {movies: filter, shows: filter, anime: filter},
 		failed: {movies: false, shows: false, actors: false},
@@ -1405,4 +1417,140 @@ export const key = (state, name) => {
 	else if (state.page === 'now') return nowKey(state, name);
 	else return state.page === 'live' ? liveKey(state, name) : shelfKey(state, name);
 	return null;
+};
+
+// ---- over the player ----
+
+export const bouquetOf = ({lineups: all, over}) => all.find(({name}) => name === over.bouquet) || all[0];
+const holderOf = (state, channel) => state.lineups.find(({channels}) => channels.some(({Id}) => Id === channel.Id));
+
+// What the player says about itself. `list` is the open list, `pick` the event or channel in focus and `at` its place.
+// `left` is the last event that the viewer left for another channel.
+export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls}) => {
+	const over = state.over = state.over || {list: '', pick: null, at: 0, bouquet: state.bouquet, typed: '', left: null, before: null, barUntil: 0};
+	const changed = item?.Id !== over.item?.Id;
+	if (changed && over.live) {
+		const {left, before} = over;
+		const last = eventOn(state, over.item);
+		// A channel that did not start hands back to the one before it, which is no change by the viewer.
+		over.left = error && before?.id === item.Id ? before.left : last ? {...last, channel: over.item} : left;
+		over.before = {id: over.item.Id, left};
+	}
+	if (isLiveTV && (changed || (paused && !over.paused))) over.barUntil = state.now + BAR_MS;
+	Object.assign(over, {item, live: isLiveTV, paused, busy, controls});
+	if (busy) Object.assign(over, {list: '', typed: ''});
+};
+
+export const overRows = (state) => {
+	const {over, now} = state;
+	if (over.list === 'channels') {
+		return bouquetOf(state).channels.map((channel) => ({id: channel.Id, channel, program: programAt(state.programs, channel, now)}));
+	}
+	const watched = eventOnScreen(state);
+	const left = over.left && over.left.end > now && !(watched && sameEvent(over.left, watched)) ? over.left : null;
+	const {on, later} = rankEvents(eventsOf(state), state.follow, now);
+	const others = [...on, ...later].filter((event) => ![watched, left].some((other) => other && sameEvent(event, other)));
+	const headingOf = ({start}) => (start <= now ? 'On now' : start < todayEnds(now) ? 'Later today' : 'Next');
+	return [
+		...(left ? [{id: left.id, event: left, back: true, heading: 'Go back to'}] : []),
+		...others.map((event) => ({id: event.id, event, heading: headingOf(event)}))
+	];
+};
+// The focus stays with its event or channel. When that is gone, it stays at its place.
+export const overFocus = (state, rows) => {
+	const {over} = state;
+	const {pick} = over;
+	let at = pick ? rows.findIndex(({id}) => id === pick.id) : -1;
+	if (at < 0 && pick?.event) at = rows.findIndex(({event}) => sameEvent(event, pick.event));
+	over.at = at < 0 ? clamp(over.at, rows.length) : at;
+	over.pick = rows[over.at] || null;
+	return over.at;
+};
+// The live bar tells about the channel on the screen.
+export const barOf = (state) => {
+	const {over, now} = state;
+	if (!over.live || over.list || over.busy || over.controls || now >= over.barUntil) return null;
+	return {channel: over.item, program: programAt(state.programs, over.item, now)};
+};
+
+const openList = (state, list, pick = null) => {
+	Object.assign(state.over, {list, pick, at: 0, typed: ''});
+	return null;
+};
+const openNow = (state) => {
+	const event = state.notice && state.now < state.notice.until && state.notice.event;
+	state.notice = null;
+	return openList(state, 'now', event ? {id: event.id, event} : null);
+};
+const openChannels = (state) => {
+	const {item} = state.over;
+	if (!bouquetOf(state).channels.some(({Id}) => Id === item.Id)) state.over.bouquet = holderOf(state, item)?.name;
+	return openList(state, 'channels', {id: item.Id});
+};
+
+const watch = (state, channel, bouquet = holderOf(state, channel)) => {
+	const {over} = state;
+	over.list = '';
+	if (over.live && channel.Id === over.item.Id) return null;
+	over.bouquet = bouquet?.name;
+	return {type: 'channel', channel, lineup: bouquet ? bouquet.channels : [channel]};
+};
+
+const listKey = (state, name) => {
+	const {over} = state;
+	const channels = over.list === 'channels';
+	const rows = overRows(state);
+	const row = rows[overFocus(state, rows)];
+	if (name === 'RETURN' || name === (channels ? 'LEFT' : 'RED')) over.list = '';
+	else if (name === 'RED') openNow(state);
+	else if (name === 'UP' || name === 'DOWN') over.pick = rows[clamp(over.at + (name === 'UP' ? -1 : 1), rows.length)];
+	else if (channels && (name === 'CHUP' || name === 'CHDN')) {
+		const {length} = state.lineups;
+		const at = state.lineups.indexOf(bouquetOf(state));
+		over.bouquet = state.lineups[(at + (name === 'CHUP' ? length - 1 : 1)) % length].name;
+		openList(state, 'channels');
+	} else if (name === 'OK' && row) {
+		if (channels) return watch(state, row.channel, bouquetOf(state));
+		if (row.event.start <= state.now) return watch(state, row.event.channel);
+		showInGuide(state, row.event);
+		if (!state.message) return {type: 'leave'};
+	}
+	return null;
+};
+
+// Starts the channel with the typed number, or says that there is none.
+export const takeNumber = (state) => {
+	const {typed} = state.over;
+	state.over.typed = '';
+	const channel = state.channels.find(({ChannelNumber}) => String(ChannelNumber) === typed);
+	state.message = channel ? '' : `No channel ${typed}`;
+	return channel ? watch(state, channel) : null;
+};
+const typeNumber = (state, digit) => {
+	const typed = state.over.typed += digit;
+	const fitting = state.channels.filter(({ChannelNumber}) => String(ChannelNumber ?? '').startsWith(typed));
+	return fitting.length === 1 && String(fitting[0].ChannelNumber) === typed ? takeNumber(state) : null;
+};
+
+// Undefined leaves the key to the player. Null means that nothing is left to do.
+export const overKey = (state, name) => {
+	const {over} = state;
+	if (over.busy) return undefined;
+	state.message = '';
+	if (over.list) return listKey(state, name);
+	if (name === 'RED') return openNow(state);
+	if (!over.live) return undefined;
+	if (/^\d$/.test(name)) return typeNumber(state, name);
+	const {typed} = over;
+	over.typed = '';
+	if (['GREEN', 'YELLOW', 'BLUE'].includes(name) || (name === 'RETURN' && typed)) return null;
+	if (name === 'GUIDE') {
+		goTo(state, 'live');
+		showInGuide(state, {id: null, channel: over.item, start: state.now});
+		return {type: 'leave'};
+	}
+	if (over.controls) return undefined;
+	if (name === 'UP') return openNow(state);
+	if (name === 'LEFT') return openChannels(state);
+	return {DOWN: {type: 'controls'}, OK: {type: 'pause'}}[name];
 };

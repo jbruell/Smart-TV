@@ -139,11 +139,13 @@ const useChannelCarousel = ({item, isLiveTV, liveTvChannels, sortBy, groupKey, e
 	const handleShowControls = useCallback(() => closeCarousel({revealControls: true}), [closeCarousel]);
 
 	// A restore has no previous channel of its own, so how it ends only ends the switch.
-	const startSwitch = useCallback((target, previous) => {
-		const pending = {target, previous, armed: false, staleError: null, timer: null};
+	const startSwitch = useCallback((target, previous, options) => {
+		const pending = {target, previous, armed: false, staleError: null, timer: null, oldLineup: null};
 		pending.timer = setTimeout(() => finishSwitchRef.current(pending, false), TUNE_TIMEOUT_MS);
 		switchRef.current = pending;
-		switchChannelRef.current(target);
+		if (options) switchChannelRef.current(target, options);
+		else switchChannelRef.current(target);
+		return pending;
 	}, []);
 
 	finishSwitchRef.current = (pending, succeeded) => {
@@ -157,6 +159,7 @@ const useChannelCarousel = ({item, isLiveTV, liveTvChannels, sortBy, groupKey, e
 			return;
 		}
 		setSelectionRevision((revision) => revision + 1);
+		if (pending.oldLineup) setLineup(pending.oldLineup);
 		startSwitch(pending.previous, null);
 	};
 
@@ -206,6 +209,20 @@ const useChannelCarousel = ({item, isLiveTV, liveTvChannels, sortBy, groupKey, e
 		startSwitch(channels[(index + step + channels.length) % channels.length], itemRef.current);
 	}, [isLiveTV, startSwitch]);
 
+	// Any channel, also while another switch runs. The way back is then the channel that played last.
+	const switchTo = useCallback((channel, channels) => {
+		const running = switchRef.current;
+		if ([running?.target.Id, itemRef.current?.Id].includes(channel.Id)) return;
+		clearTimeout(running?.timer);
+		const isNew = channels?.length && !lineupRef.current.some(({Id}) => Id === channel.Id);
+		const oldLineup = running?.oldLineup || (isNew ? lineupRef.current : null);
+		const pending = startSwitch(channel, running ? running.previous || running.target : itemRef.current, isNew ? {lineup: channels} : undefined);
+		pending.oldLineup = oldLineup;
+		if (!isNew) return;
+		lineupRef.current = channels;
+		setLineup(channels);
+	}, [startSwitch]);
+
 	// Steps through All and the channel groups, the guide's chips, and makes the next one the lineup.
 	// The channel playing stays when it's in that group, otherwise its first channel plays.
 	const allChannelsRef = useRef(null);
@@ -244,7 +261,7 @@ const useChannelCarousel = ({item, isLiveTV, liveTvChannels, sortBy, groupKey, e
 	// A recording made from the player marks its card without waiting on the hourly refresh.
 	const refreshRecordings = useCallback(() => prewarmRef.current?.refresh(), []);
 
-	return {carouselOpenRef: openRef, openCarousel, stepChannel, stepGroup, markChannelPlaying, refreshRecordings, carouselProps};
+	return {carouselOpenRef: openRef, openCarousel, stepChannel, stepGroup, switchTo, notice, markChannelPlaying, refreshRecordings, carouselProps};
 };
 
 export default useChannelCarousel;

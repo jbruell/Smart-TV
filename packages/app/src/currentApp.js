@@ -18,7 +18,7 @@ const Shown = ({onShown, children}) => {
 
 // Resolves once the app is on the page. The locale strings arrive in their own chunk, so the first render waits
 // for them. Otherwise the app paints English and swaps a frame later.
-export const mountCurrentApp = async ({launch, onExit} = {}) => {
+export const mountCurrentApp = async ({launch, onExit, overPlayer} = {}) => {
 	await localeStringsReady;
 	const root = createRoot(document.getElementById('root'));
 	let mounted = true;
@@ -33,7 +33,7 @@ export const mountCurrentApp = async ({launch, onExit} = {}) => {
 		onExit();
 	}, 0));
 	await new Promise((resolve) => {
-		root.render(<Shown onShown={resolve}><App launch={launch} onExit={leave} /></Shown>);
+		root.render(<Shown onShown={resolve}><App launch={launch} onExit={leave} overPlayer={overPlayer} /></Shown>);
 	});
 	return unmount;
 };

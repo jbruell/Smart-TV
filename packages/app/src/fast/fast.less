@@ -1267,7 +1267,8 @@
 		margin-right: 38px;
 		opacity: 0.92;
 
-		> .fast-cap {
+		> .fast-cap,
+		> .fast-colour {
 			margin: -4px 12px 0 0;
 		}
 	}
@@ -1299,6 +1300,304 @@
 
 	> .fast-colour {
 		margin: -4px 12px 0 32px;
+	}
+}
+
+// The video of the player lies behind the page, so nothing here may cover it.
+.fast-over {
+	z-index: 1200;
+	background: transparent;
+	pointer-events: none;
+
+	.fast-message {
+		z-index: 1;
+	}
+
+	.fast-hint {
+		left: 86px;
+
+		> span {
+			margin-right: 24px;
+		}
+	}
+
+	.fast-label {
+		left: 86px;
+	}
+
+	.fast-over-empty {
+		top: 164px;
+	}
+
+	.fast-big {
+		padding: 16px 30px;
+
+		> .fast-teams {
+			margin-top: 6px;
+			font-size: 48px;
+			line-height: 51px;
+		}
+
+		&:not(.fast-match) .fast-team {
+			max-width: 440px;
+		}
+
+		> small,
+		> .fast-bar {
+			left: 30px;
+			right: 30px;
+		}
+
+		> small {
+			bottom: 32px;
+			font-size: 26px;
+		}
+
+		> .fast-bar {
+			bottom: 15px;
+		}
+	}
+
+	.fast-small {
+		display: flex;
+		align-items: center;
+		padding: 14px 24px;
+
+		> .fast-teams {
+			width: 440px;
+			max-height: 74px;
+			margin-top: -8px;
+			font-size: 32px;
+			line-height: 37px;
+		}
+
+		> small {
+			left: auto;
+			right: 24px;
+			bottom: 22px;
+			max-width: 220px;
+		}
+
+		> .fast-bar {
+			bottom: 9px;
+		}
+	}
+
+	.fast-tile-logo {
+		right: 24px;
+		top: 18px;
+		bottom: auto;
+
+		> img {
+			max-height: 32px;
+		}
+	}
+
+	.fast-late {
+		.fast-team {
+			font-size: 27px;
+		}
+
+		small {
+			font-size: 22px;
+		}
+	}
+}
+
+.fast-over-list {
+	position: absolute;
+	left: 0;
+	top: 156px;
+	width: 830px;
+	height: 806px;
+	overflow: hidden;
+
+	> div {
+		will-change: transform;
+	}
+}
+
+.fast-over-logo {
+	flex: none;
+	width: 104px;
+	margin-right: 20px;
+	text-align: center;
+
+	> img {
+		display: block;
+		max-width: 96px;
+		max-height: 52px;
+		margin: 0 auto;
+	}
+
+	> .fast-name {
+		.fast-cut();
+
+		display: block;
+		font-size: 22px;
+	}
+}
+
+.fast-over-channel {
+	position: absolute;
+	left: 58px;
+	top: 8px;
+	display: flex;
+	align-items: center;
+	width: 720px;
+	height: 98px;
+	padding: 0 28px;
+	border-radius: 18px;
+
+	> .fast-bar {
+		left: 152px;
+		right: 28px;
+		bottom: 4px;
+		height: 4px;
+		background: rgba(255, 255, 255, 0.2);
+
+		> i {
+			opacity: 0.6;
+		}
+	}
+
+	&.fast-off:not([data-focus='true']) {
+		opacity: 0.55;
+	}
+
+	&[data-focus='true'] {
+		height: 168px;
+		background: @plate;
+
+		> .fast-bar {
+			left: 28px;
+			bottom: 12px;
+			height: 5px;
+			background: rgba(0, 0, 0, 0.13);
+
+			> i {
+				background: currentColor;
+				opacity: 1;
+			}
+		}
+	}
+}
+
+.fast-over-names {
+	flex: 1;
+	min-width: 0;
+	font-size: 31px;
+	font-weight: 600;
+	line-height: 35px;
+
+	> small {
+		.fast-cut();
+
+		display: none;
+		margin: 2px 0 8px;
+		font-size: 27px;
+		font-weight: 500;
+		line-height: 34px;
+		color: #4d4f50;
+	}
+
+	[data-focus='true'] > & {
+		font-size: 42px;
+		font-weight: 700;
+		line-height: 46px;
+
+		> small {
+			display: block;
+		}
+	}
+}
+
+.fast-over-bar {
+	position: absolute;
+	left: 0;
+	top: 592px;
+	width: 1920px;
+	height: 488px;
+	padding: 110px 96px 0;
+	background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.86) 60%);
+
+	> .fast-over-logo {
+		width: auto;
+		height: 62px;
+		text-align: left;
+
+		> img {
+			margin: 0;
+		}
+	}
+
+	> .fast-hint {
+		left: 96px;
+		top: 396px;
+
+		> span {
+			margin-right: 38px;
+		}
+	}
+}
+
+.fast-over-title {
+	.fast-cut();
+
+	font-size: 72px;
+	font-weight: 700;
+	line-height: 79px;
+	letter-spacing: -0.02em;
+}
+
+.fast-over-line {
+	.fast-cut();
+
+	height: 40px;
+	margin-top: 6px;
+	white-space: pre;
+}
+
+.fast-over-times {
+	display: flex;
+	align-items: center;
+	margin-top: 26px;
+	font-size: 28px;
+
+	> .fast-bar {
+		position: relative;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		flex: 1;
+		height: 8px;
+		margin: 0 24px;
+		background: rgba(255, 255, 255, 0.3);
+
+		> i {
+			height: 8px;
+		}
+	}
+}
+
+.fast-over-pause {
+	position: absolute;
+	left: 880px;
+	top: 440px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 160px;
+	height: 160px;
+	border-radius: 50%;
+	background: rgba(0, 0, 0, 0.6);
+
+	> i {
+		width: 18px;
+		height: 62px;
+		margin: 0 10px;
+		border-radius: 4px;
+		background: #fff;
 	}
 }
 

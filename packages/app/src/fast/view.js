@@ -1,8 +1,8 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
-	GRIDS, LETTERS, LIBRARIES, LINE_PAGES, PAGES, WINDOW_MS, baseOf, boardOf, cellsOf, clock, columnOf, countOf, dayName, eventFocus, filterOf,
-	focusOf, hasAnime, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, placeOf, programAt, rowsOf, sectionOf,
-	selectedCell, selectedChannel, startLabel, titlesOf, top, viewsOf, windowFrom
+	GRIDS, LETTERS, LIBRARIES, LINE_PAGES, PAGES, WINDOW_MS, barOf, baseOf, boardOf, bouquetOf, cellsOf, clock, columnOf, countOf, dayName,
+	eventFocus, filterOf, focusOf, hasAnime, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, overFocus, overRows,
+	placeOf, programAt, rowsOf, sectionOf, selectedCell, selectedChannel, startLabel, titlesOf, top, viewsOf, windowFrom
 } from './logic';
 import football from './img/football.jpg';
 import darts from './img/darts.jpg';
@@ -322,6 +322,318 @@ const CARDS = {
 	action: (el, item) => setText(el, item.title)
 };
 
+const createFocus = () => {
+	let focused = null;
+	return (el, ink = '') => {
+		if (focused && focused !== el) {
+			focused.removeAttribute('data-focus');
+			if (focused.style.color) focused.style.color = '';
+		}
+		focused = el;
+		if (!el) return;
+		if (el.getAttribute('data-focus') !== 'true') el.setAttribute('data-focus', 'true');
+		if (ink || el.style.color) el.style.color = ink;
+	};
+};
+
+// Brings the elements in `parent` to the entries and builds only the ones that are new or look different now.
+const createKeeper = (parent) => {
+	let kept = {};
+	return (entries, stampOf, build) => {
+		const next = {};
+		entries.forEach((entry, i) => {
+			const stamp = stampOf(entry);
+			let drawn = kept[entry.id];
+			if (drawn?.stamp !== stamp) {
+				if (drawn) parent.removeChild(drawn.el);
+				drawn = build(entry);
+				drawn.stamp = stamp;
+			}
+			delete kept[entry.id];
+			next[entry.id] = drawn;
+			if (parent.children[i] !== drawn.el) parent.insertBefore(drawn.el, parent.children[i] || null);
+		});
+		while (parent.children.length > entries.length) parent.removeChild(parent.lastChild);
+		kept = next;
+		return next;
+	};
+};
+
+const drawHint = (hint, parts) => {
+	const shown = parts.filter(Boolean);
+	setCount(hint, shown.length, (parent) => create(parent, '', 'span'));
+	shown.forEach(([keys, text], i) => {
+		const el = hint.children[i];
+		const stamp = `${keys}|${text}`;
+		if (el.getAttribute('data-keys') === stamp) return;
+		el.setAttribute('data-keys', stamp);
+		el.textContent = '';
+		[].concat(keys).forEach((name) => createCap(el, name));
+		setText(create(el, '', 'span'), text);
+	});
+};
+
+const createMessage = (root) => {
+	const box = create(root, 'fast-message');
+	box.setAttribute('data-message', '');
+	let timer = null;
+	const message = (text, stays) => {
+		clearTimeout(timer);
+		setText(box, text || '');
+		setShown(box, Boolean(text));
+		if (text && !stays) timer = setTimeout(() => message(''), MESSAGE_MS);
+	};
+	message('');
+	return message;
+};
+
+const createNotice = (root) => {
+	let box = null;
+	let drawn = null;
+	return (state) => {
+		const {notice} = state;
+		if (drawn === notice) return;
+		drawn = notice;
+		if (box) root.removeChild(box);
+		box = notice && create(root, 'fast-message fast-notice');
+		if (!notice) return;
+		box.setAttribute('data-notice', '');
+		setText(create(box, '', 'span'), noticeText(state));
+		createCap(box, 'RED');
+		setText(create(box, '', 'span'), 'Now');
+	};
+};
+
+const doneOf = ({start, end}, now) => `${Math.max(2, Math.min(100, (now - start) / (end - start) * 100))}%`;
+
+const tileStamp = ({big, late, back, event}) => [big, late, back, event.title, event.channel.Id, event.sport].join('|');
+const buildTile = ({event, big, late}) => {
+	const el = create(null, `fast-tile ${big ? 'fast-big' : late ? 'fast-late' : 'fast-small'}${namesOf(event).length > 1 ? ' fast-match' : ''}`);
+	el.setAttribute('data-event', event.id);
+	setFlag(el, 'data-big', big);
+	setFlag(el, 'data-late', late);
+	const parts = {el};
+	const names = (parent) => namesOf(event).forEach((name) => setText(create(parent, 'fast-team', 'span'), name));
+	const [, ink] = COLORS[event.sport] || NEUTRAL;
+	if (late) {
+		parts.time = create(el, 'fast-time', 'b');
+		const text = create(el);
+		names(text);
+		parts.sub = create(text, '', 'small');
+		return parts;
+	}
+	if (big) {
+		const [color] = COLORS[event.sport] || NEUTRAL;
+		const picture = PICTURES[event.sport];
+		el.style.background = picture
+			? `linear-gradient(90deg,rgba(${color},.96) 0,rgba(${color},.78) 46%,rgba(${color},.05) 88%),url(${picture}) 50% / cover`
+			: ink;
+		const line = create(el, 'fast-tile-head');
+		parts.status = create(line, 'fast-status', 'b');
+		parts.head = create(line, '', 'span');
+		names(create(el, 'fast-teams'));
+	} else {
+		el.style.background = ink;
+		names(create(el, 'fast-teams'));
+		const logo = channelLogo(event.channel);
+		if (logo) appendPicture(create(el, 'fast-tile-logo'), logo, event.channel.Name);
+	}
+	parts.sub = create(el, '', 'small');
+	parts.bar = create(el, 'fast-bar', 'span');
+	create(parts.bar, '', 'i');
+	return parts;
+};
+
+const updateTile = (parts, {event, big, late, x, y, w, h}, now) => {
+	const {el, time: start, status: mark, head: line, sub, bar} = parts;
+	const running = event.start <= now;
+	const left = running ? `${lengthOf(Math.round((event.end - now) / MIN))} left` : '';
+	const place = `${x}|${y}|${w}|${h}`;
+	if (parts.place !== place) {
+		parts.place = place;
+		el.style.left = `${x}px`;
+		el.style.top = `${y}px`;
+		el.style.width = `${w}px`;
+		el.style.height = `${h}px`;
+	}
+	if (late) {
+		setText(start, clock(event.start));
+		setText(sub, joined([leagueOf(event) || event.sport, event.channel.Name]));
+		return;
+	}
+	if (big) {
+		setText(mark, running ? (event.live ? 'Live' : 'On TV') : startLabel(event.start, now));
+		setText(line, joined([leagueOf(event), event.info]));
+		setText(sub, joined([channelsOf(event), left || `in ${lengthOf(Math.round((event.start - now) / MIN))}`]));
+	} else {
+		const league = leagueOf(event);
+		setText(sub, [league.length < 16 && league, left].filter(Boolean).join(' · '));
+	}
+	setShown(bar, running);
+	const done = running && doneOf(event, now);
+	if (done && parts.done !== done) bar.firstChild.style.width = parts.done = done;
+};
+
+// ---- over the player ----
+
+const OVER = {x: 86, w: 684, top: 8, big: 234, small: 108, late: 100, gap: 10, view: 806, near: 12};
+const CHANNEL = {row: 98, focus: 168, top: 44, view: 796};
+
+// The rows of the Now list with their headings between them, from top to bottom.
+const nowEntries = (rows, now) => {
+	const entries = [];
+	let y = OVER.top;
+	rows.forEach(({id, event, back, heading}, i) => {
+		if (heading !== rows[i - 1]?.heading) {
+			entries.push({id: heading, heading, row: i, y: y + (i ? 6 : 0)});
+			y += i ? 48 : 44;
+		}
+		const late = Boolean(i) && event.start > now;
+		const h = i ? OVER[late ? 'late' : 'small'] : OVER.big;
+		entries.push({id, event, back, big: !i, late, row: i, x: OVER.x, y, w: OVER.w, h});
+		y += h + OVER.gap;
+	});
+	return {entries, height: y};
+};
+const buildNowEntry = (entry) => {
+	if (entry.heading) {
+		const el = create(null, 'fast-label');
+		setText(el, entry.heading);
+		el.style.top = `${entry.y}px`;
+		return {el};
+	}
+	const parts = buildTile(entry);
+	parts.el.setAttribute('data-over-item', entry.id);
+	setFlag(parts.el, 'data-go-back', entry.back);
+	return parts;
+};
+const buildChannelRow = ({id, channel, program}) => {
+	const el = create(null, program ? 'fast-over-channel' : 'fast-over-channel fast-off');
+	el.setAttribute('data-over-item', id);
+	appendPicture(create(el, 'fast-over-logo'), channelLogo(channel), channel.Name);
+	const text = create(el, 'fast-over-names');
+	(program ? namesOf(program) : [channel.Name]).forEach((name) => setText(create(text, 'fast-team', 'span'), name));
+	setText(create(text, '', 'small'), program ? `${channel.Name}, until ${clock(program.end)}` : 'No programme now');
+	const bar = program && create(el, 'fast-bar', 'span');
+	return {el, done: bar && create(bar, '', 'i')};
+};
+
+// The lists, the bar and the messages over the player. The video lies behind the page, so what is not shown is not in it.
+export const createOver = () => {
+	const layer = create(document.body, 'fast-root fast-over');
+	const attach = (el, shown) => {
+		if (shown === Boolean(el.parentNode)) return;
+		if (shown) layer.insertBefore(el, layer.firstChild);
+		else layer.removeChild(el);
+	};
+	const setFocus = createFocus();
+
+	const panel = create(null, 'fast-panel');
+	const title = create(panel, 'fast-panel-title');
+	const box = create(panel, 'fast-over-list');
+	const list = create(box);
+	const keep = createKeeper(list);
+	const empty = create(panel, 'fast-label fast-over-empty');
+	const hint = create(panel, 'fast-hint');
+	let shade = null;
+
+	const bar = create(null, 'fast-over-bar');
+	bar.setAttribute('data-live-bar', '');
+	const logo = create(bar, 'fast-over-logo');
+	const name = create(bar, 'fast-over-title');
+	const line = create(bar, 'fast-over-line');
+	const times = create(bar, 'fast-over-times');
+	const from = create(times, '', 'span');
+	const done = create(create(times, 'fast-bar', 'span'), '', 'i');
+	const until = create(times, '', 'span');
+	const barHint = create(bar, 'fast-hint');
+	let logoOf = null;
+
+	const pause = create(null, 'fast-over-pause');
+	setCount(pause, 2, (parent) => create(parent, '', 'i'));
+	const number = create(null, 'fast-message');
+	number.setAttribute('data-number', '');
+	const message = createMessage(layer);
+	const drawNotice = createNotice(layer);
+
+	const drawNow = (state, rows, at) => {
+		const {entries, height} = nowEntries(rows, state.now);
+		const near = entries.filter(({row}) => Math.abs(row - at) < OVER.near);
+		const drawn = keep(near, (entry) => (entry.heading ? `${entry.heading}|${entry.y}` : tileStamp(entry)), buildNowEntry);
+		near.forEach((entry) => entry.event && updateTile(drawn[entry.id], entry, state.now));
+		const focus = entries.find((entry) => entry.event && entry.row === at);
+		setShift(list, 0, focus ? -Math.max(0, Math.min(focus.y + focus.h - 600, height - (OVER.view - 20))) : 0);
+		setText(empty, rows.length ? '' : 'No other live sport now');
+		const event = focus?.event;
+		const [color, ink] = COLORS[event?.sport] || NEUTRAL;
+		setFocus(focus ? drawn[focus.id].el : null, focus?.late ? ink : '');
+		drawHint(hint, [event && ['OK', event.start <= state.now ? 'Watch' : 'Show in the guide'], ['RETURN', 'Close']]);
+		return color;
+	};
+	const drawChannels = (state, rows, at) => {
+		const near = rows.map((row, i) => ({...row, i})).filter(({i}) => Math.abs(i - at) < OVER.near);
+		const drawn = keep(near, ({channel, program}) => `${channel.Name}|${program?.id}|${program?.end}`, buildChannelRow);
+		const topOf = (i) => CHANNEL.top + i * CHANNEL.row + (i > at ? CHANNEL.focus - CHANNEL.row : 0);
+		near.forEach(({id, program, i}) => {
+			setShift(drawn[id].el, 0, topOf(i));
+			const width = program && doneOf(program, state.now);
+			if (width && drawn[id].done.style.width !== width) drawn[id].done.style.width = width;
+		});
+		const wanted = Math.max(0, topOf(at) - (CHANNEL.view - CHANNEL.focus) * 0.42);
+		setShift(list, 0, -Math.round(Math.min(wanted, Math.max(0, topOf(rows.length) - CHANNEL.view + 110))));
+		setText(empty, '');
+		const [color, ink] = COLORS[rows[at]?.program?.sport] || NEUTRAL;
+		setFocus(rows[at] ? drawn[rows[at].id].el : null, ink);
+		drawHint(hint, [['OK', 'Watch'], [CHANNEL_KEYS, 'Bouquet'], ['RETURN', 'Close']]);
+		return color;
+	};
+	const drawBar = ({channel, program}, {over, now}) => {
+		if (logoOf !== channel.Id) {
+			logoOf = channel.Id;
+			logo.textContent = '';
+			appendPicture(logo, channelLogo(channel), channel.Name);
+		}
+		setText(name, program ? program.title : channel.Name);
+		setText(line, program ? joined([leagueOf(program), program.info, channel.Name]) : 'No programme now');
+		setShown(times, Boolean(program));
+		if (program) {
+			setText(from, clock(program.start));
+			setText(until, clock(program.end));
+			done.style.width = doneOf(program, now);
+		}
+		drawHint(barHint, [
+			['OK', over.paused ? 'Play' : 'Pause'], [CHANNEL_KEYS, 'Channel'], ['◀', 'Channel list'], ['▼', 'Subtitles, audio'],
+			['RED', 'Now'], ['RETURN', 'Leave']
+		]);
+	};
+
+	return {
+		draw: (state) => {
+			const {over} = state;
+			attach(panel, Boolean(over.list));
+			if (over.list) {
+				panel.setAttribute('data-over', over.list);
+				setText(title, over.list === 'now' ? 'Now' : bouquetOf(state).name);
+				const rows = overRows(state);
+				const color = (over.list === 'now' ? drawNow : drawChannels)(state, rows, overFocus(state, rows));
+				if (shade !== color) panel.style.background = `rgba(${shade = color},.96)`;
+			}
+			const shown = barOf(state);
+			attach(bar, Boolean(shown));
+			if (shown) drawBar(shown, state);
+			attach(pause, Boolean(over.live && over.paused && !over.list && !over.busy && !over.controls));
+			attach(number, Boolean(over.typed));
+			if (over.typed) setText(number, `Channel ${over.typed}`);
+			drawNotice(state);
+		},
+		message,
+		destroy: () => {
+			message('');
+			document.body.removeChild(layer);
+		}
+	};
+};
+
 // What shows until the server has answered.
 export const showConnecting = (root) => {
 	setClass(root, 'fast-root');
@@ -420,20 +732,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 
 	const hint = create(page, 'fast-hint');
 	hint.setAttribute('data-hint', '');
-	const messageBox = create(root, 'fast-message');
-	messageBox.setAttribute('data-message', '');
-
-	let focused = null;
-	const setFocus = (el, ink = '') => {
-		if (focused && focused !== el) {
-			focused.removeAttribute('data-focus');
-			if (focused.style.color) focused.style.color = '';
-		}
-		focused = el;
-		if (!el) return;
-		if (el.getAttribute('data-focus') !== 'true') el.setAttribute('data-focus', 'true');
-		if (ink || el.style.color) el.style.color = ink;
-	};
+	const setFocus = createFocus();
 
 	// ---- what waits until the focus rests ----
 
@@ -559,74 +858,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 
 	// ---- now ----
 
-	let tiles = {};
-
-	const buildTile = ({event, big, late}) => {
-		const el = create(null, `fast-tile ${big ? 'fast-big' : late ? 'fast-late' : 'fast-small'}${namesOf(event).length > 1 ? ' fast-match' : ''}`);
-		el.setAttribute('data-event', event.id);
-		setFlag(el, 'data-big', big);
-		setFlag(el, 'data-late', late);
-		const parts = {el};
-		const names = (parent) => namesOf(event).forEach((name) => setText(create(parent, 'fast-team', 'span'), name));
-		const [, ink] = COLORS[event.sport] || NEUTRAL;
-		if (late) {
-			parts.time = create(el, 'fast-time', 'b');
-			const text = create(el);
-			names(text);
-			parts.sub = create(text, '', 'small');
-			return parts;
-		}
-		if (big) {
-			const [color] = COLORS[event.sport] || NEUTRAL;
-			const picture = PICTURES[event.sport];
-			el.style.background = picture
-				? `linear-gradient(90deg,rgba(${color},.96) 0,rgba(${color},.78) 46%,rgba(${color},.05) 88%),url(${picture}) 50% / cover`
-				: ink;
-			const line = create(el, 'fast-tile-head');
-			parts.status = create(line, 'fast-status', 'b');
-			parts.head = create(line, '', 'span');
-			names(create(el, 'fast-teams'));
-		} else {
-			el.style.background = ink;
-			names(create(el, 'fast-teams'));
-			const logo = channelLogo(event.channel);
-			if (logo) appendPicture(create(el, 'fast-tile-logo'), logo, event.channel.Name);
-		}
-		parts.sub = create(el, '', 'small');
-		parts.bar = create(el, 'fast-bar', 'span');
-		create(parts.bar, '', 'i');
-		return parts;
-	};
-
-	const updateTile = (parts, {event, big, late, x, y, w, h}, now) => {
-		const {el, time: start, status: mark, head: line, sub, bar} = parts;
-		const running = event.start <= now;
-		const left = running ? `${lengthOf(Math.round((event.end - now) / MIN))} left` : '';
-		const place = `${x}|${y}|${w}|${h}`;
-		if (parts.place !== place) {
-			parts.place = place;
-			el.style.left = `${x}px`;
-			el.style.top = `${y}px`;
-			el.style.width = `${w}px`;
-			el.style.height = `${h}px`;
-		}
-		if (late) {
-			setText(start, clock(event.start));
-			setText(sub, joined([leagueOf(event) || event.sport, event.channel.Name]));
-			return;
-		}
-		if (big) {
-			setText(mark, running ? (event.live ? 'Live' : 'On TV') : startLabel(event.start, now));
-			setText(line, joined([leagueOf(event), event.info]));
-			setText(sub, joined([channelsOf(event), left || `in ${lengthOf(Math.round((event.start - now) / MIN))}`]));
-		} else {
-			const league = leagueOf(event);
-			setText(sub, [league.length < 16 && league, left].filter(Boolean).join(' · '));
-		}
-		setShown(bar, running);
-		const done = running && `${Math.max(2, Math.min(100, (now - event.start) / (event.end - event.start) * 100))}%`;
-		if (done && parts.done !== done) bar.firstChild.style.width = parts.done = done;
-	};
+	const keepTiles = createKeeper(tileList);
 
 	const drawBoard = (state) => {
 		const {tiles: all, title: heading, choose} = boardOf(state);
@@ -637,28 +869,14 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		setText(boardTitle, heading);
 		setShown(laterTitle, all.some((tile) => tile.late));
 		const near = all.filter((tile) => tile.y < shift + BOARD_HEIGHT + BOARD_MARGIN && tile.y + tile.h > shift - BOARD_MARGIN);
-		const next = {};
-		near.forEach((tile, i) => {
-			const stamp = `${tile.big}|${tile.late}|${tile.event.title}|${tile.event.channel.Id}|${tile.event.sport}`;
-			let drawn = tiles[tile.id];
-			if (drawn?.stamp !== stamp) {
-				if (drawn) tileList.removeChild(drawn.el);
-				drawn = buildTile(tile);
-				drawn.stamp = stamp;
-			}
-			delete tiles[tile.id];
-			next[tile.id] = drawn;
-			updateTile(drawn, tile, state.now);
-			if (tileList.children[i] !== drawn.el) tileList.insertBefore(drawn.el, tileList.children[i] || null);
-		});
-		while (tileList.children.length > near.length) tileList.removeChild(tileList.lastChild);
-		tiles = next;
+		const tiles = keepTiles(near, tileStamp, buildTile);
+		near.forEach((tile) => updateTile(tiles[tile.id], tile, state.now));
 		const place = `${choose.y}px`;
 		if (chooseTile.style.top !== place) chooseTile.style.top = place;
 
 		const [color, ink] = COLORS[event?.sport] || NEUTRAL;
 		want({url: '', color, scrim: 'plain', hero: null, near: []});
-		setFocus(event ? next[focus.id].el : chooseTile, focus.late ? ink : '');
+		setFocus(event ? tiles[focus.id].el : chooseTile, focus.late ? ink : '');
 		const sports = viewsOf(state).names.length > 1;
 		return {
 			blank: all.length ? '' : `No live sport in the guide${state.channels.length ? '' : '. The server sent no channels. Trying again.'}`,
@@ -1055,43 +1273,8 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		return [['OK', 'Select'], ['RETURN', 'Close']];
 	};
 
-	const drawHint = (parts) => {
-		const shown = parts.filter(Boolean);
-		setCount(hint, shown.length, (parent) => create(parent, '', 'span'));
-		shown.forEach(([keys, text], i) => {
-			const el = hint.children[i];
-			const stamp = `${keys}|${text}`;
-			if (el.getAttribute('data-keys') === stamp) return;
-			el.setAttribute('data-keys', stamp);
-			el.textContent = '';
-			[].concat(keys).forEach((name) => createCap(el, name));
-			setText(create(el, '', 'span'), text);
-		});
-	};
-
-	let messageTimer = null;
-	const message = (text, stays) => {
-		clearTimeout(messageTimer);
-		setText(messageBox, text || '');
-		setShown(messageBox, Boolean(text));
-		if (text && !stays) messageTimer = setTimeout(() => message(''), MESSAGE_MS);
-	};
-	message('');
-
-	let noticeBox = null;
-	let drawnNotice = null;
-	const drawNotice = (state) => {
-		const {notice} = state;
-		if (drawnNotice === notice) return;
-		drawnNotice = notice;
-		if (noticeBox) root.removeChild(noticeBox);
-		noticeBox = notice && create(root, 'fast-message fast-notice');
-		if (!notice) return;
-		noticeBox.setAttribute('data-notice', '');
-		setText(create(noticeBox, '', 'span'), noticeText(state));
-		createCap(noticeBox, 'RED');
-		setText(create(noticeBox, '', 'span'), 'Now');
-	};
+	const message = createMessage(root);
+	const drawNotice = createNotice(root);
 
 	return {
 		draw: (state) => {
@@ -1122,13 +1305,13 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			setShown(empty, Boolean(blank));
 			const choosing = drawChoice(state, isGrid ? wanted.color : NEUTRAL[0]);
 			setClass(hint, choosing ? 'fast-hint fast-hint-panel' : 'fast-hint');
-			drawHint(choosing || hints);
+			drawHint(hint, choosing || hints);
 			drawNotice(state);
 		},
 		message,
 		destroy: () => {
 			clearTimeout(restTimer);
-			clearTimeout(messageTimer);
+			message('');
 			root.textContent = '';
 			root.removeAttribute('data-fast');
 			root.className = '';

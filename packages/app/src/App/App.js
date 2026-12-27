@@ -1,4 +1,4 @@
-import {useState, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense, useRef} from 'react';
+import {useState, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense, useRef, useSyncExternalStore} from 'react';
 import {isKidsMode, blockedPanels, allowedPanel} from '../utils/kidsMode';
 import {
 	PIN_ACCEPTED, isSignInPinEnabled, markPinForgotten, refreshSignInPin, resetForgottenPin, signInPinMessage, takeForgottenPin,
@@ -59,6 +59,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import Screensaver from '../components/Screensaver';
 import SeasonalTheme from '../components/SeasonalTheme';
 import RemoteHelp from '../components/RemoteHelp';
+import {isRemoteHelpOpen, subscribeRemoteHelp} from '../components/RemoteHelp/remoteHelpKeys';
 import NoConnection from '../components/NoConnection/NoConnection';
 import SyncPlayDialog from '../components/SyncPlayDialog';
 import WatchPartyDialog from '../components/WatchPartyDialog';
@@ -234,16 +235,24 @@ const serverOnlyLibrary = (name, source) => ({
 	_serverId: source._serverId
 });
 
-const LIBRARY_NAMES = {'TV Shows': (library) => library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
+ library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
 const findLibrary = (libraries, name) =>
 	libraries.find((library) => library.Name === name) ||
 	// The libraries of several servers carry the server's name.
 	libraries.find((library) => library.Name?.startsWith(`${name} (`)) ||
 	libraries.find((library) => LIBRARY_NAMES[name]?.(library));
 
-// `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. Both
-// come from the fast start page. Without them the app starts at its own root and stays.
-const AppContent = ({launch, onExit, ...props}) => {
+=>=> library.CollectionType === 'tvshows' && library.Name !== 'Anime'};
+const findLibrary = (libraries, name) =>
+	libraries.find((library) => library.Name === name) ||
+	// The libraries of several servers carry the server's name.
+	libraries.find((library) => library.Name?.startsWith(`${name} (`)) ||
+	libraries.find((library) => LIBRARY_NAMES[name]?.(library));
+
+// `launch` names the page to open once the app is ready, and `onExit` ends the app when that page was left. With
+// `overPlayer` the fast page draws its lists over the player. All come from the fast start page. Without them the app
+// starts at its own root and stays.
+const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	const {isAuthenticated, isLoading, serverUrl, serverName, api, user, hasMultipleServers, accessToken, connectionState, revalidateSession, leaveSession, serverType, switchUser} = useAuth();
 	const fromFastPages = Boolean(onExit) && launch?.type !== 'login';
 	const {settings, activeTheme, syncOnLogin, updateSettings, loaded: settingsLoaded} = useSettings();
@@ -453,7 +462,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 	const [unreadableBook, setUnreadableBook] = useState(null);
 	const {updateInfo, formattedNotes, dismiss: dismissUpdate} = useVersionCheck(
 		// Not over a page that was opened from outside, which is most often the player.
-		isAuthenticated && settings.updateNotificationsEnabled !== false && (!onExit || launch?.type === 'now') ? 3000 : null
+		isAuthenticated && settings.updateNotificationsEnabled !== false && !onExit ? 3000 : null
 	);
 	// Once per launch, or later if someone turns it on, before anyone has to sign in.
 	const devModeRenewedRef = useRef(false);
@@ -1197,20 +1206,21 @@ const AppContent = ({launch, onExit, ...props}) => {
 	}, [onExit]);
 	const signInOnly = launch?.type === 'login';
 	// The root is only passed through on the way to the launched page and back, so it isn't drawn.
-	const rootHidden = Boolean(onExit) && isAuthenticated && launch?.type !== 'now' && launchStep !== 'stay';
+	const rootHidden = Boolean(onExit) && isAuthenticated && launchStep !== 'stay';
 	const atRoot = panelIndex === PANELS.BROWSE;
 	const overlayOpen = showExitDialog || syncPlayDialogOpen || showAccountModal || showServerMessages || showSettingsPanel ||
 		quickLookShown || showShuffleOverlay || Boolean(photoViewerItem) || Boolean(reading) || Boolean(unreadableBook);
 	const leavesOnBack = Boolean(onExit) && !signInOnly && !setupWizardActive && launchStep !== 'open';
-	const leavesAtRoot = Boolean(onExit) && launch?.type === 'now' && panelIndex === PANELS.BROWSE && !overlayOpen && !updateInfo;
+	const remoteHelpOpen = useSyncExternalStore(subscribeRemoteHelp, isRemoteHelpOpen);
+	// Whatever lies over the player takes the remote first.
+	const playerCovered = overlayOpen || remoteHelpOpen || showScreensaver;
 
 	const remoteAppRef = useRef(null);
 	useEffect(() => {
 		const handleKeyDown = (e) => {
-			if ((leavesOnBack || leavesAtRoot) && !isTvKeyboardVisible() && (isBackKey(e) || isExitKey(e))) {
+			if (leavesOnBack && !isTvKeyboardVisible() && (isBackKey(e) || isExitKey(e))) {
 				e.preventDefault();
 				e.stopPropagation();
-				if (isBackKey(e) && itemMenuBackRef.current?.()) return;
 				leave();
 				return;
 			}
@@ -1354,7 +1364,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 
 		window.addEventListener('keydown', handleKeyDown, true);
 		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, watchPartyOpen, closeWatchParty, handleCopyPickClosed, leavesOnBack, leavesAtRoot, leave]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [panelIndex, navigateTo, handleBack, performAppCleanup, settings.exitConfirmation, showAccountModal, showServerMessages, showExitDialog, showSettingsPanel, showShuffleOverlay, photoViewerItem, reading, unreadableBook, isPinGateActive, isPinChecking, timesUp, setupWizardActive, updateInfo, dismissUpdate, syncPlayDialogOpen, closeSyncPlay, quickLookShown, closeQuickLook, watchPartyOpen, closeWatchParty, handleCopyPickClosed, leavesOnBack, leave]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	// The account stays saved, so it can be chosen again from the picker once its hours are back.
 	const handleTimesUpSwitchUser = useCallback(() => {
@@ -1810,6 +1820,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 	// one the viewer picked by hand from the episode browser passes `resume` so an episode they
 	// were part way through carries on from where it stopped.
 	const handlePlayNext = useCallback((item, options) => {
+		if (item.Type === 'TvChannel' && !channelAllowed()) return;
 		setPlayingItem(item);
 		// A server's shuffle (Silo's) hands out one item ahead: the one starting now was it, so the server picks the next.
 		extendServerShuffle(item).then((more) => {
@@ -1824,6 +1835,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 				: prev));
 		}).catch((err) => console.warn('[App] Moving the server shuffle on failed:', err));
 		setPlaybackOptions(prev => {
+			if (options?.lineup) return {liveTvChannels: options.lineup};
 			if (prev?.audioPlaylist?.some(t => t.Id === item.Id)) {
 				return {audioPlaylist: prev.audioPlaylist};
 			}
@@ -1836,7 +1848,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 			return null;
 		});
 		setIsResume(options?.resume === true);
-	}, []);
+	}, [channelAllowed]);
 
 	const handlePlayerEnd = useCallback(() => {
 		// Episodes played on from inside the player (next episode, the episode browser) leave the
@@ -2325,12 +2337,6 @@ const AppContent = ({launch, onExit, ...props}) => {
 				return handlePlayChannel(launch.channel, launch.lineup);
 			case 'play':
 				return handlePlay(launch.item, launch.resume, launch.options);
-			case 'library': {
-				const library = findLibrary(libraries, launch.name);
-				return library && handleSelectLibrary(library);
-			}
-			case 'search':
-				return handleOpenSearch();
 			case 'settings':
 				return handleOpenSettings();
 			case 'tile':
@@ -2342,8 +2348,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 		}
 	};
 	const launchReady = Boolean(launch) && launchStep === 'waiting' && atRoot && isAuthenticated && settingsLoaded && authChecked &&
-		Boolean(user?.Id) && !pinPending && !timesUp && setupWizardChecked && !setupWizardActive &&
-		(launch.type !== 'library' || libraries.length > 0);
+		Boolean(user?.Id) && !pinPending && !timesUp && setupWizardChecked && !setupWizardActive;
 	useEffect(() => {
 		if (!launchReady) return;
 		if (signInOnly) {
@@ -2984,6 +2989,7 @@ const AppContent = ({launch, onExit, ...props}) => {
 							onPlayNext={handlePlayNext}
 							onSelectPerson={handleSelectPersonFromPlayer}
 							onPausedChange={setIsPlayerPaused}
+							overPlayer={playerCovered || !channelAllowed() ? null : overPlayer}
 						/>
 					)}
 					{panelIndex === PANELS.YOUTUBE && youTube && (

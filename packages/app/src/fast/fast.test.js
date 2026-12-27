@@ -315,6 +315,314 @@ describe('Smart Hub tiles', () => {
 	});
 });
 
+describe('over the player', () => {
+	const numbered = channels.map((channel, i) => ({...channel, Type: 'TvChannel', ChannelNumber: String(i + 1)}));
+	const guide = {channels: numbered, programs: {...sportsGuide.programs, c60: programsOf('c60')}};
+	const movie = {Id: 'm1', Name: 'Movie', Type: 'Movie'};
+	let player, seen, stopPlayer;
+
+	const layer = () => document.querySelector('.fast-over');
+	const $over = (selector) => layer()?.querySelector(selector) || null;
+	const list = () => $over('[data-over]')?.dataset.over || null;
+	const items = () => Array.from(layer().querySelectorAll('[data-over-item]')).map((item) => item.dataset.overItem);
+	const focusedItem = () => $over('[data-over-item][data-focus="true"]')?.dataset.overItem;
+	const played = () => player.play.mock.calls.map(([{Id}]) => Id);
+	const change = (changes) => {
+		Object.assign(player.current, changes);
+		player.over.changed();
+	};
+	// The full app opens its player, which listens to the keys after the fast page. `seen` holds what reaches it.
+	const openPlayer = async (state) => {
+		const options = openApp.mock.calls[openApp.mock.calls.length - 1][0];
+		player = {
+			current: {item: options.launch.channel || movie, isLiveTV: Boolean(options.launch.channel), paused: false, error: null, busy: false, controls: false, ...state},
+			over: options.overPlayer, state: () => player.current,
+			play: jest.fn((channel) => change({item: channel, isLiveTV: true})),
+			pause: jest.fn(() => change({paused: !player.current.paused})), controls: jest.fn(() => change({controls: true})), back: jest.fn()
+		};
+		seen = [];
+		const listen = (e) => seen.push(`${e.type === 'keyup' ? 'up ' : ''}${Object.keys(CODES).find((name) => CODES[name] === e.keyCode) || e.keyCode - 48}`);
+		window.addEventListener('keydown', listen, true);
+		window.addEventListener('keyup', listen, true);
+		stopPlayer = player.over.attach(player);
+		await settle(20);
+	};
+	// Channel 0 plays in the lineup of all channels.
+	const beginLive = async (state, settings = {}, data = guide) => {
+		mockSession.loadGuide.mockResolvedValue(data);
+		await begin({settings});
+		await press('OK');
+		await openPlayer(state);
+	};
+	const beginFilm = async (settings, data = guide) => {
+		mockSession.loadGuide.mockResolvedValue(data);
+		await begin({settings});
+		await press('YELLOW OK OK');
+		expect(launches()[0].type).toBe('play');
+		await openPlayer();
+	};
+
+	afterEach(() => stopPlayer?.());
+
+	test.each(['RED', 'UP'])('%s opens the Now list without the event on the screen, and no key asks the server', async (name) => {
+		await beginLive();
+		const calls = mockSession.loadGuide.mock.calls.length;
+		await press(name);
+		expect(list()).toBe('now');
+		expect($over('[data-over]').textContent).toMatch(/^NowOn now/);
+		expect(items().slice(0, 3)).toEqual(['e1', 'e2', 'e3']);
+		expect(focusedItem()).toBe('e1');
+		expect($over('[data-go-back]')).toBeNull();
+		await press('DOWN DOWN UP');
+		expect(focusedItem()).toBe('e2');
+		for (let i = 0; i < 70; i++) await press('DOWN');
+		expect(focusedItem()).toBe('e59');
+		expect(items().length).toBeLessThanOrEqual(40);
+		expect(seen).toEqual([]);
+		expect(mockSession.loadGuide).toHaveBeenCalledTimes(calls);
+		expect(player.back).not.toHaveBeenCalled();
+		expect(root.style.display).toBe('none');
+		await press('LEFT CHUP 5 GREEN GUIDE');
+		expect(list()).toBe('now');
+		await press('RETURN');
+		expect(list()).toBeNull();
+		expect(seen).toEqual([]);
+	});
+
+	test('the running events come by rank and the later ones by time', async () => {
+		const football = (i, name, from) => sportOf(i, {
+			Name: name, StartDate: new Date(NOW + from * MIN).toISOString(), EndDate: new Date(NOW + (from + 90) * MIN).toISOString()
+		});
+		const data = {channels: numbered.slice(0, 5), programs: {
+			c0: [football(0, 'Live Handball: A - B', -5)], c1: [football(1, 'Live Handball: C - D', -5)],
+			c2: [football(2, 'Live PL: Red Town - E', -5)], c3: [football(3, 'Live Handball: F - G', 90)], c4: [football(4, 'Live Handball: H - I', 60)]
+		}};
+		await beginLive({item: numbered[0]}, {fastFollow: [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}]}, data);
+		await press('RED');
+		expect(items()).toEqual(['e2', 'e1', 'e4', 'e3']);
+		expect($over('[data-over]').textContent).toMatch(/On now.*Later today/);
+	});
+
+	test('without another event the list says so', async () => {
+		await beginLive({}, {}, {channels: numbered, programs: {c0: [sportOf(0)]}});
+		await press('RED');
+		expect($over('[data-over]').textContent).toContain('No other live sport now');
+		await press('OK DOWN');
+		expect(player.play).not.toHaveBeenCalled();
+	});
+
+	test('OK watches in the same player, and "Go back to" leads to the event before', async () => {
+		await beginLive();
+		await press('RED DOWN OK');
+		expect(played()).toEqual(['c2']);
+		expect(player.play.mock.calls[0][1].map(({Id}) => Id)).toContain('c2');
+		expect(list()).toBeNull();
+		expect(openApp).toHaveBeenCalledTimes(1);
+		await press('RED');
+		expect(items().slice(0, 3)).toEqual(['e0', 'e1', 'e3']);
+		expect($over('[data-go-back="true"]').dataset.overItem).toBe('e0');
+		await press('OK');
+		expect(played()).toEqual(['c2', 'c0']);
+	});
+
+	test('LEFT opens the channel list on the channel, CH changes the bouquet, and any channel can start', async () => {
+		await beginLive({item: numbered[38]});
+		await press('LEFT');
+		expect(list()).toBe('channels');
+		expect(focusedItem()).toBe('c38');
+		await press('DOWN');
+		expect(focusedItem()).toBe('c39');
+		await press('RETURN LEFT');
+		expect(focusedItem()).toBe('c38');
+		await press('LEFT');
+		expect(list()).toBeNull();
+		await press('LEFT CHDN');
+		expect($over('[data-over]').textContent).toMatch(/^B/);
+		expect(focusedItem()).toBe('c40');
+		for (let i = 0; i < 20; i++) await press('DOWN');
+		expect(focusedItem()).toBe('c60');
+		expect($over('[data-focus]').textContent).toContain('Channel 60, until 21:34');
+		await press('DOWN');
+		expect($over('[data-focus]').textContent).toContain('No programme now');
+		await press('OK');
+		expect(played()).toEqual(['c61']);
+		expect(player.play.mock.calls[0][1].map(({Id}) => Id)).toHaveLength(22);
+		expect(seen).toEqual([]);
+	});
+
+	test('RED goes from the channel list to the Now list', async () => {
+		await beginLive();
+		await press('LEFT RED');
+		expect(list()).toBe('now');
+		await press('RED');
+		expect(list()).toBeNull();
+	});
+
+	test('digits start the only channel that fits at once, else after a moment, and say when there is none', async () => {
+		await beginLive();
+		await press('1 2');
+		expect(played()).toEqual(['c11']);
+		await press('3');
+		expect($over('[data-number]').textContent).toBe('Channel 3');
+		await settle(1400);
+		expect(played()).toEqual(['c11']);
+		await settle(200);
+		expect(played()).toEqual(['c11', 'c2']);
+		expect($over('[data-number]')).toBeNull();
+		await press('6 9');
+		await settle(1600);
+		expect(layer().textContent).toContain('No channel 69');
+		expect(played()).toHaveLength(2);
+		expect(seen).toEqual([]);
+	});
+
+	test('the player keeps CH and RETURN, and gets OK and DOWN as pause and controls', async () => {
+		await beginLive();
+		await press('OK OK DOWN');
+		expect(player.pause).toHaveBeenCalledTimes(2);
+		expect(player.controls).toHaveBeenCalledTimes(1);
+		expect(seen).toEqual([]);
+		await press('LEFT UP OK CHUP RETURN');
+		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(['LEFT', 'UP', 'OK', 'CHUP', 'RETURN']);
+		expect(player.pause).toHaveBeenCalledTimes(2);
+		await press('GREEN YELLOW BLUE');
+		expect(seen).toHaveLength(10);
+		await press('RED');
+		expect(list()).toBe('now');
+	});
+
+	test('GUIDE leaves for Live TV on this channel', async () => {
+		await beginLive({item: numbered[7]});
+		await press('GUIDE');
+		expect(player.back).toHaveBeenCalledTimes(1);
+		expect(root.style.display).toBe('');
+		expect(pageName()).toBe('live');
+		expect(focused().closest('[data-channel-row]').dataset.channelRow).toBe('c7');
+		expect(layer()).toBeNull();
+	});
+
+	test('OK on a later event leaves for Live TV on this programme', async () => {
+		await beginLive();
+		await press('RED');
+		for (let i = 0; i < 11; i++) await press('DOWN');
+		expect(focusedItem()).toBe('e12');
+		await press('OK');
+		expect(player.play).not.toHaveBeenCalled();
+		expect(player.back).toHaveBeenCalledTimes(1);
+		expect(pageName()).toBe('live');
+		expect(focused().textContent).toContain('Home 12 – Away 12');
+	});
+
+	test('the live bar shows at the start, after a change and on pause, for four seconds', async () => {
+		await beginLive();
+		expect($over('[data-live-bar]').textContent).toMatch(/Home 0 – Away 0.*Channel 0.*20:24.*21:54.*Pause/);
+		await settle(4000);
+		expect($over('[data-live-bar]')).toBeNull();
+		change({item: numbered[60]});
+		expect($over('[data-live-bar]').textContent).toContain('News c60');
+		await settle(4000);
+		await press('OK');
+		expect($over('[data-live-bar]').textContent).toContain('Play');
+		await settle(4000);
+		expect($over('[data-live-bar]')).toBeNull();
+	});
+
+	test('in a film only RED is taken, and OK in its list starts the channel', async () => {
+		await beginFilm();
+		const names = ['UP', 'DOWN', 'LEFT', 'RIGHT', 'OK', 'RETURN', 'CHUP', 'GREEN', 'YELLOW', 'BLUE', 'GUIDE', 'EXIT', '5'];
+		await press(names.join(' '));
+		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(names);
+		expect($over('[data-live-bar]')).toBeNull();
+		await press('RED DOWN OK');
+		expect(played()).toEqual(['c1']);
+		expect(seen).toHaveLength(2 * names.length);
+	});
+
+	test('a busy player keeps every key, and an open list closes', async () => {
+		await beginLive();
+		await press('RED');
+		change({busy: true});
+		expect(list()).toBeNull();
+		await press('RED OK 5');
+		expect(seen).toHaveLength(6);
+		change({busy: false});
+		stopPlayer();
+		expect(layer()).toBeNull();
+		await press('RED');
+		expect(seen).toHaveLength(8);
+	});
+
+	test('a held key opens a list once and then moves in it, and its release stays here', async () => {
+		await beginLive();
+		down('LEFT');
+		down('LEFT', {repeat: true});
+		up('LEFT');
+		expect(list()).toBe('channels');
+		down('DOWN');
+		down('DOWN', {repeat: true});
+		up('DOWN');
+		expect(focusedItem()).toBe('c2');
+		expect(seen).toEqual([]);
+	});
+
+	test('an open list keeps its focus when the channel or the guide changes', async () => {
+		await beginLive();
+		await press('RED DOWN DOWN');
+		expect(focusedItem()).toBe('e3');
+		change({item: numbered[1]});
+		expect(items()[0]).toBe('e0');
+		expect(focusedItem()).toBe('e3');
+		mockSession.loadGuide.mockResolvedValue({channels: numbered.slice(0, 3), programs: {c0: [sportOf(0)], c1: [sportOf(1)], c2: [sportOf(2)]}});
+		await press('RED');
+		await settle(31 * MIN);
+		await press('RED LEFT RED');
+		expect(list()).toBeNull();
+		await press('LEFT');
+		expect(focusedItem()).toBe('c1');
+	});
+
+	test('a channel that did not start is named, and is not an event to go back to', async () => {
+		await beginLive();
+		await press('RED OK');
+		change({item: numbered[0], error: 'Failed to play Channel 1'});
+		expect(layer().textContent).toContain('Failed to play Channel 1');
+		await press('RED');
+		expect($over('[data-go-back]')).toBeNull();
+	});
+
+	test('the notice waits for the open list, shows once, and RED goes to its event', async () => {
+		const coming = sportOf(5, {Name: 'Live PL: Red Town - E', StartDate: new Date(NOW + 2 * MIN).toISOString()});
+		const data = {...guide, programs: {...guide.programs, c5: [coming]}};
+		const fastFollow = [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}];
+		await beginLive({}, {fastFollow}, data);
+		await press('LEFT');
+		await settle(3 * MIN);
+		expect($over('[data-notice]')).toBeNull();
+		await press('RETURN');
+		expect($over('[data-notice]').textContent).toContain('Red Town has started');
+		await press('CHUP');
+		expect(seen).toContain('CHUP');
+		await press('RED');
+		expect(focusedItem()).toBe('e5');
+		await press('RETURN');
+		await settle(2 * MIN);
+		expect($over('[data-notice]')).toBeNull();
+	});
+
+	test.each([
+		['its event is on the screen', {item: {...channels[5], Type: 'TvChannel'}}, {}],
+		['it is off', {}, {fastNotice: false}]
+	])('there is no notice over the player when %s', async (name, state, settings) => {
+		const coming = sportOf(5, {Name: 'Live PL: Red Town - E', StartDate: new Date(NOW + 2 * MIN).toISOString()});
+		const fastFollow = [{v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3}];
+		await beginLive(state, {fastFollow, ...settings}, {...guide, programs: {...guide.programs, c5: [coming]}});
+		for (let i = 0; i < 12; i++) {
+			await settle(MIN / 2);
+			expect($over('[data-notice]')).toBeNull();
+		}
+	});
+});
+
 describe('the pages and their keys', () => {
 	test('the start page is Now, with one focus and a hint', async () => {
 		await beginSport();

@@ -4,12 +4,12 @@ import * as userDataSync from '../services/userDataSync';
 import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
 import {
-	changeGuide, changeLibrary, changeUserData, createState, dueNotice, key, movieById, noGuide, sectionOf, setPerson, setUserData, takeAnswer,
-	takeSettings, top
+	changeGuide, changeLibrary, changeUserData, createState, dueNotice, key, movieById, noGuide, overKey, sectionOf, setPerson, setUserData,
+	takeAnswer, takeNumber, takePlayer, takeSettings, top
 } from './logic';
 import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession, saveSettings} from './session';
 import {afterFrame, createSpeed} from './speed';
-import {createView, showConnecting} from './view';
+import {createOver, createView, showConnecting} from './view';
 
 const HOUR = 60 * 60000;
 const FIRST_GUIDE = 4 * HOUR;
@@ -20,6 +20,7 @@ const TICK_MS = 30000;
 const QUIET_MS = 5000;
 const REST_MS = 1000;
 const REST_CHECK_MS = 100;
+const NUMBER_MS = 1500;
 // The lists that a page shows.
 const LISTS = {movies: ['movies'], shows: ['shows'], anime: ['shows'], search: ['movies', 'shows', 'actors']};
 
@@ -63,6 +64,13 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	// The key that is down, and whether its press belongs to the page it was made on.
 	let held = null;
 	let carried = false;
+	// The player of the full app while it is open, and what this page draws over it.
+	let player = null;
+	let over = null;
+	let taken = null;
+	let barTimer = null;
+	let numberTimer = null;
+	let shownError = null;
 	let stopListening = [];
 	// The Smart Hub tile that still has to open, and the way to close the full app for it.
 	let tile = null;
@@ -104,6 +112,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 
 	const draw = () => {
 		if (!away) view.draw(state);
+		else over?.draw(state);
 	};
 	const isResting = () => Date.now() - lastKeyAt >= REST_MS;
 	const atRest = async () => {
@@ -170,8 +179,12 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	const refresh = async () => {
 		if (loading) return;
 		loading = true;
-		if (unchecked) await attempt(() => checkAfterApp(unchecked)); // eslint-disable-line no-use-before-define
+		if (unchecked && !away) await attempt(() => checkAfterApp(unchecked)); // eslint-disable-line no-use-before-define
 		if (Date.now() - guideAt >= (noGuide(state) ? EMPTY_GUIDE_KEPT : GUIDE_KEPT)) await attempt(loadFullGuide);
+		if (away) {
+			loading = false;
+			return;
+		}
 		for (const name of ['movies', 'shows']) {
 			if (isMissing(name)) await atRest();
 			if (isMissing(name)) await load(name);
@@ -253,6 +266,92 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	const saved = () => saving.catch(() => {});
 
+	// ---- over the player ----
+
+	const checkNotice = () => {
+		if (away && (!player || state.over.list || state.over.busy)) return;
+		const notice = dueNotice(state);
+		if (!notice) return;
+		draw();
+		setTimeout(() => {
+			if (state.notice !== notice) return;
+			state.notice = null;
+			draw();
+		}, notice.until - state.now);
+	};
+	const runOver = (command) => {
+		draw();
+		if (state.message) over.message(state.message);
+		switch (command?.type) {
+			case 'channel':
+				return player.play(command.channel, command.lineup);
+			case 'pause':
+				return player.pause();
+			case 'controls':
+				return player.controls();
+			case 'leave':
+				return Promise.resolve(player.back()).catch(() => {}).then(() => closeApp?.());
+			default:
+				return undefined;
+		}
+	};
+	const finishNumber = () => {
+		if (!over || !state.over.typed) return;
+		state.now = Date.now();
+		runOver(takeNumber(state));
+	};
+	const pressOver = (name) => {
+		state.now = Date.now();
+		const {list} = state.over;
+		const command = overKey(state, name);
+		if (command === undefined) {
+			draw();
+			return false;
+		}
+		clearTimeout(numberTimer);
+		if (state.over.typed) numberTimer = setTimeout(finishNumber, NUMBER_MS);
+		over.message('');
+		runOver(command);
+		if (list && !state.over.list) checkNotice();
+		return true;
+	};
+	const detach = () => {
+		if (!player) return;
+		player = null;
+		clearTimeout(barTimer);
+		clearTimeout(numberTimer);
+		Object.assign(state.over, {list: '', typed: ''});
+		over.destroy();
+		over = null;
+	};
+	const overPlayer = {
+		attach: (attached) => {
+			detach();
+			player = attached;
+			over = createOver();
+			overPlayer.changed();
+			return () => {
+				if (player === attached) detach();
+			};
+		},
+		changed: () => {
+			if (!player) return;
+			const now = player.state();
+			state.now = Date.now();
+			takePlayer(state, now);
+			if (now.error !== shownError) {
+				shownError = now.error;
+				if (shownError) over.message(shownError);
+			}
+			clearTimeout(barTimer);
+			barTimer = setTimeout(() => {
+				state.now = Date.now();
+				draw();
+			}, Math.max(0, state.over.barUntil - state.now));
+			draw();
+		}
+	};
+
 	// ---- the full app ----
 
 	const listen = () => {
@@ -284,6 +383,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 
 	const show = () => {
 		away = false;
+		detach();
+		state.over = null;
 		document.documentElement.style.fontSize = '24px';
 		root.style.display = '';
 		state.now = Date.now();
@@ -337,6 +438,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		if (away) return;
 		away = true;
 		carried = held !== null;
+		state.bouquet = state.lineups.find(({channels}) => channels === launch.lineup)?.name;
 		view.message('Opening', true);
 		await new Promise(afterFrame);
 		await saved();
@@ -352,7 +454,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			else checkAfterApp(launch).catch((err) => console.warn('[fast] The check after the app failed:', err));
 		};
 		try {
-			unmount = await openApp({launch, onExit});
+			unmount = await openApp({launch, onExit, overPlayer});
 		} catch (err) {
 			console.error('[fast] The full app did not open:', err);
 			left = true;
@@ -424,10 +526,18 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			if (carried && held === code) {
 				e.preventDefault();
 				e.stopImmediatePropagation();
-			} else {
-				held = code;
-				carried = false;
+				return;
 			}
+			held = code;
+			carried = false;
+			lastKeyAt = Date.now();
+			if (!player) return;
+			// A press belongs to the one that got it first. Only the lists move while a key is down.
+			if (!repeated) taken = pressOver(nameOf(code)) ? code : null;
+			else if (taken === code && state.over.list && ['UP', 'DOWN'].includes(nameOf(code))) pressOver(nameOf(code));
+			if (taken !== code) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
 			return;
 		}
 		e.preventDefault();
@@ -446,7 +556,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			held = null;
 			carried = false;
 		}
-		if (!away) e.stopImmediatePropagation();
+		if (!away || e.keyCode === taken) e.stopImmediatePropagation();
+		if (e.keyCode === taken) taken = null;
 	};
 	const onVisibility = () => {
 		held = null;
@@ -479,18 +590,10 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	window.addEventListener('keyup', onKeyUp, true);
 	document.addEventListener('visibilitychange', onVisibility);
 	const ticker = setInterval(() => {
-		if (away || document.hidden) return;
+		if ((away && !player) || document.hidden) return;
 		state.now = Date.now();
-		const notice = dueNotice(state);
-		if (notice) {
-			draw();
-			setTimeout(() => {
-				if (state.notice !== notice) return;
-				state.notice = null;
-				draw();
-			}, notice.until - state.now);
-		}
-		if (Date.now() - lastKeyAt < QUIET_MS) return;
+		checkNotice();
+		if (Date.now() - lastKeyAt < QUIET_MS || (away && state.over.list)) return;
 		changeGuide(state);
 		draw();
 		refresh();

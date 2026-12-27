@@ -1,7 +1,8 @@
 import {act} from '@testing-library/react';
 
 const mockSession = {
-	restoreSession: jest.fn(), loadGuide: jest.fn(), loadMovies: jest.fn(), loadBoxes: jest.fn(), loadDetails: jest.fn(), loadPerson: jest.fn()
+	restoreSession: jest.fn(), loadGuide: jest.fn(), loadMovies: jest.fn(), loadBoxes: jest.fn(), loadDetails: jest.fn(), loadPerson: jest.fn(),
+	loadShows: jest.fn(), loadShow: jest.fn(), loadActors: jest.fn()
 };
 const mockApi = {setWatched: jest.fn(), setFavorite: jest.fn()};
 const mockSocket = {open: false, listeners: new Set()};
@@ -39,7 +40,7 @@ jest.mock('../utils/appLifecycle', () => ({exitApp: () => mockExitApp()}));
 
 const {start} = require('./index');
 const {summary} = require('./speed');
-const {parseMovie, parseProgram} = require('./logic');
+const {parseEpisode, parseMovie, parseProgram, pickEpisode} = require('./logic');
 const {paceArrowKeys} = require('../utils/keys');
 
 const CODES = {OK: 13, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, RETURN: 10009, EXIT: 10182, GUIDE: 458, INFO: 457, RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, CHUP: 427, CHDN: 428};
@@ -66,6 +67,23 @@ const sportOf = (i, extra) => {
 	});
 };
 const sportsGuide = {channels, programs: channels.slice(0, 60).reduce((all, {Id}, i) => ({...all, [Id]: [sportOf(i)]}), {})};
+
+const rawShow = (i, extra) => rawMovie(i, {Id: `s${i}`, Name: `Show ${i}`, Type: 'Series', RunTimeTicks: 0, UserData: {UnplayedItemCount: 3}, ...extra});
+const rawEpisode = (id, season, number, extra) => ({
+	Id: id, SeriesId: 's0', Name: `Part ${number}`, Type: 'Episode', ParentIndexNumber: season, IndexNumber: number, RunTimeTicks: 40 * TICKS,
+	Overview: `About ${id}`, ImageTags: {}, ...extra
+});
+const rawEpisodes = [
+	rawEpisode('e1', 1, 1, {UserData: {Played: true}, ImageTags: {Primary: 'p'}}),
+	rawEpisode('e2', 1, 2, {UserData: {PlaybackPositionTicks: 10 * TICKS}}), rawEpisode('e3', 1, 3), rawEpisode('e4', 2, 1)
+];
+const showWith = (raws, nextUp, extra) => {
+	const episodes = raws.map(parseEpisode);
+	return {cast: [{id: 'p1', name: 'Al', role: 'Vincent'}], similar: ['m7'], raw: {}, episodes, play: pickEpisode(episodes, nextUp), ...extra};
+};
+const libraries = (extra) => ({
+	shows: [0, 1, 2].map((i) => parseMovie(rawShow(i))), anime: [parseMovie(rawShow(9, {Name: 'Akira'}))], next: [parseEpisode(rawEpisodes[1])], ...extra
+});
 
 let root, openApp, unmount, stopPacing;
 
@@ -136,6 +154,9 @@ beforeEach(() => {
 	mockSession.loadBoxes.mockReset().mockResolvedValue([]);
 	mockSession.loadDetails.mockReset().mockResolvedValue({cast: [{id: 'p1', name: 'Al', role: 'Vincent'}], similar: ['m7'], raw: {}});
 	mockSession.loadPerson.mockReset().mockResolvedValue([parseMovie(rawMovie(3))]);
+	mockSession.loadShows.mockReset().mockResolvedValue(libraries());
+	mockSession.loadShow.mockReset().mockResolvedValue(showWith(rawEpisodes, 'e2'));
+	mockSession.loadActors.mockReset().mockResolvedValue([{id: 'p1', name: 'Al Bravo', count: 2, tag: 'x'}]);
 	mockApi.setWatched.mockReset().mockResolvedValue({});
 	mockApi.setFavorite.mockReset().mockResolvedValue({});
 	mockExitApp.mockReset();
@@ -283,46 +304,34 @@ describe('the pages and their keys', () => {
 		expect(openApp).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		['BLUE', {type: 'library', name: 'TV Shows'}, {type: 'library', name: 'Anime'}],
-		['0', {type: 'search'}, {type: 'settings'}]
-	])('%s opens its page after a moment, and a second press the other one at once', async (name, first, second) => {
+	test('BLUE and 0 open their pages at once, only the second 0 opens the full app', async () => {
 		await begin();
-		await press(name);
-		expect($('[data-message]').textContent).toMatch(/^Opening .*again for/);
-		await settle(600);
-		expect(openApp).not.toHaveBeenCalled();
-		await settle(100);
-		expect(launches()).toEqual([first]);
-		await leaveApp();
-		await press(`${name} ${name}`);
+		const seen = [];
+		for (const name of ['BLUE', 'BLUE', '0', 'BLUE', 'GREEN', '0']) {
+			down(name);
+			down(name, {repeat: true});
+			seen.push([pageName(), $('[data-page][data-active="true"]').dataset.page]);
+			up(name);
+			expect($('[data-message]').textContent).toBe('');
+		}
+		expect(seen).toEqual([
+			['shows', 'TV Shows'], ['anime', 'Anime'], ['search', 'Search'], ['shows', 'TV Shows'], ['live', 'Live TV'], ['search', 'Search']
+		]);
 		await settle(1000);
-		expect(launches()).toEqual([first, second]);
+		expect(openApp).not.toHaveBeenCalled();
+		await press('0');
+		await settle(50);
+		expect(launches()).toEqual([{type: 'settings'}]);
+		await leaveApp();
+		expect(pageName()).toBe('search');
 	});
 
-	test('another key drops the waiting page and does its own work', async () => {
+	test('without an Anime library the left side has six pages', async () => {
+		mockSession.loadShows.mockResolvedValue(libraries({anime: null}));
 		await begin();
-		await press('BLUE INFO');
-		expect($('[data-message]').textContent).toBe('');
-		await press('INFO');
-		await press('BLUE RETURN');
-		await settle(1000);
-		expect(mockExitApp).not.toHaveBeenCalled();
-		expect($('[data-message]').textContent).toBe('');
-		await press('BLUE GREEN');
-		await settle(1000);
-		expect(openApp).not.toHaveBeenCalled();
-		expect(pageName()).toBe('live');
-		await press('BLUE INFO');
-		await settle(1000);
-		expect(openApp).not.toHaveBeenCalled();
-		await press('BLUE');
-		await settle(700);
-		await leaveApp();
-		expect(pageName()).toBe('live');
-		await press('BLUE');
-		await settle(700);
-		expect(launches().map((launch) => launch.name)).toEqual(['TV Shows', 'TV Shows']);
+		await press('BLUE BLUE');
+		expect($$('[data-page]').map((entry) => entry.dataset.page)).toEqual(['Now', 'Live TV', 'Movies', 'TV Shows', 'Search', 'Settings']);
+		expect(pageName()).toBe('shows');
 	});
 
 	test('CH walks the second level and shows eight entries at most', async () => {
@@ -714,10 +723,12 @@ describe('All movies', () => {
 		mockSession.loadBoxes.mockResolvedValue(boxes);
 		await begin();
 		await toAll();
-		await press('0');
-		await settle(700);
+		await press('0 0');
+		await settle(50);
 		mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {fastCollections: 'each'}});
 		await leaveApp();
+		expect(mockSession.loadShows).toHaveBeenCalledTimes(2);
+		await toAll();
 		expect($('[data-badge]')).toBeNull();
 		expect(focused().dataset.card).toBeDefined();
 	});
@@ -819,14 +830,6 @@ describe('the way into the full app and back', () => {
 		]);
 	});
 
-	test('a shared link drops a page that still waits', async () => {
-		await begin();
-		await press('BLUE');
-		mockRemote.ref.current.playYouTube('link');
-		await settle(1000);
-		expect(launches()).toEqual([{type: 'remote', name: 'playYouTube', args: ['link']}]);
-	});
-
 	test('a title watched on another device changes here too', async () => {
 		await begin();
 		await toMovies();
@@ -881,5 +884,286 @@ describe('RETURN and EXIT', () => {
 		await press(name);
 		expect($('[data-fast-page="live"]')).not.toBeNull();
 		expect(mockExitApp).not.toHaveBeenCalled();
+	});
+});
+
+const card = (id) => $(`[data-card="${id}"]`);
+const rowTitles = () => $$('[data-row]').map((row) => row.dataset.row);
+const message = () => $('[data-message]').textContent;
+const emptyText = () => $('[data-empty]').textContent;
+const later = () => {
+	const wait = {};
+	wait.promise = new Promise((resolve, reject) => Object.assign(wait, {resolve, reject}));
+	return wait;
+};
+const userData = (entries) => mockSocket.listeners.forEach((listener) => listener({
+	MessageType: 'UserDataChanged', Data: {UserId: 'u1', UserDataList: entries}
+}));
+
+describe('TV Shows', () => {
+	test('the overview shows the next episode with its show, and the head tells about it', async () => {
+		await begin();
+		await press('BLUE');
+		expect(rowTitles()).toEqual(['Next episode', 'More with new episodes', 'New in the library']);
+		expect(focused().textContent).toBe('Show 0Season 1, episode 2');
+		expect(focused().querySelector('.fast-bar i').style.width).toBe('25%');
+		expect($('.fast-facts').textContent).toBe('Season 1, episode 2  ·  Part 2  ·  40 minAbout e2');
+		expect(hint()).toMatch(/OK\s*Open.*CH.*View/);
+		await press('DOWN');
+		expect($('.fast-facts').textContent).toContain('3 new episodes  ·  2000  ·  ★ 5.0  ·  Drama');
+		await press('CHDN');
+		expect($('[data-fast-page]').textContent).toContain('All shows3');
+	});
+
+	test('the page waits for its shows, and they come without a key', async () => {
+		const first = later();
+		mockSession.loadMovies.mockReturnValue(new Promise(() => {}));
+		mockSession.loadShows.mockReturnValue(first.promise);
+		await begin();
+		expect(mockSession.loadShows).not.toHaveBeenCalled();
+		await press('BLUE');
+		expect(emptyText()).toBe('The shows are not loaded yet');
+		expect(focused()).toBe($('[data-empty]'));
+		await press('BLUE');
+		expect(emptyText()).toBe('The anime are not loaded yet');
+		expect(mockSession.loadShows).toHaveBeenCalledTimes(1);
+		first.resolve(libraries());
+		await settle(0);
+		expect(focused().dataset.card).toBe('s9');
+	});
+
+	test('an error is named and the shows are asked for again', async () => {
+		mockSession.loadShows.mockRejectedValue(new Error('500'));
+		await begin();
+		await press('BLUE');
+		expect(emptyText()).toBe('The shows did not load. Trying again.');
+		mockSession.loadShows.mockResolvedValue(libraries({shows: [], next: []}));
+		await settle(60000);
+		expect(emptyText()).toBe('Nothing here yet');
+	});
+
+	test('the show page has one button, seasons and episodes, and plays an episode', async () => {
+		await begin();
+		await press('BLUE OK');
+		expect(openApp).not.toHaveBeenCalled();
+		expect(mockSession.loadShow.mock.calls).toEqual([['s0']]);
+		expect(focused().textContent).toBe('Continue season 1, episode 2');
+		expect($('.fast-facts').textContent).toContain('3 new episodes  ·  2000  ·  2 seasons');
+		await press('DOWN');
+		expect(focused().textContent).toBe('Season 13');
+		expect(focused().dataset.current).toBe('true');
+		await press('DOWN');
+		expect(focused().textContent).toBe('2. Part 240 min');
+		expect($('.fast-facts').textContent).toContain('Season 1, episode 2  ·  Part 2');
+		expect(card('e1').dataset.played).toBe('true');
+		expect(card('e1').querySelector('img').src).toBe('http://server/Items/e1/Images/Primary?fillWidth=376&fillHeight=212&quality=75&tag=p');
+		expect(card('e2').querySelector('img').src).toBe('http://server/Items/s0/Images/Backdrop?fillWidth=376&fillHeight=212&quality=75&tag=b');
+		expect(hint()).toMatch(/OK\s*Play.*RETURN\s*Back/);
+		await press('RIGHT OK');
+		await settle(50);
+		expect(launches()).toEqual([{type: 'play', item: rawEpisodes[2], resume: false, options: {startPositionTicks: 0}}]);
+	});
+
+	test('after the player the same episode has the focus and the show is new', async () => {
+		await begin();
+		await press('BLUE OK DOWN DOWN OK');
+		await settle(50);
+		expect(launches()).toEqual([{type: 'play', item: rawEpisodes[1], resume: true, options: undefined}]);
+		const seen = rawEpisodes.map((raw) => ({...raw, UserData: {Played: raw.Id !== 'e4'}}));
+		mockSession.loadShow.mockResolvedValue(showWith(seen, 'e4'));
+		await leaveApp();
+		expect(focused().dataset.card).toBe('e2');
+		expect(focused().dataset.played).toBe('true');
+		expect(mockSession.loadShows).toHaveBeenCalledTimes(2);
+		await press('UP UP');
+		expect(focused().textContent).toBe('Play season 2, episode 1');
+		expect($('[data-current="true"]').textContent).toBe('Season 13');
+	});
+
+	test('the answer that was asked for last stays', async () => {
+		const [first, second] = [later(), later()];
+		mockSession.loadShow.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+		await begin();
+		await press('BLUE OK');
+		expect(focused().textContent).toBe('Play');
+		await press('OK');
+		expect(message()).toBe('The episodes are not loaded yet');
+		second.resolve(showWith(rawEpisodes, 'e3'));
+		await settle(0);
+		first.resolve(showWith(rawEpisodes, 'e4'));
+		await settle(0);
+		expect(focused().textContent).toBe('Play season 1, episode 3');
+		expect(openApp).not.toHaveBeenCalled();
+	});
+
+	test('a reload of the shows follows one that still runs', async () => {
+		const first = later();
+		mockSession.loadShows.mockReturnValueOnce(first.promise);
+		await begin();
+		await press('0 0');
+		await settle(50);
+		await leaveApp();
+		expect(mockSession.loadShows).toHaveBeenCalledTimes(1);
+		first.resolve(libraries({shows: []}));
+		await settle(50);
+		expect(mockSession.loadShows).toHaveBeenCalledTimes(2);
+		await press('BLUE');
+		expect(card('s0')).not.toBeNull();
+	});
+
+	test('episodes that did not load are named and asked for again', async () => {
+		mockSession.loadShow.mockRejectedValueOnce(new Error('no'));
+		await begin();
+		await press('BLUE OK');
+		expect(message()).toBe('The episodes did not load');
+		await press('OK');
+		expect(focused().textContent).toBe('Continue season 1, episode 2');
+	});
+
+	test('a watched show is sent once and read again, and a refusal takes the mark back', async () => {
+		await begin();
+		await press('BLUE OK RIGHT OK');
+		expect(mockApi.setWatched.mock.calls).toEqual([['s0', true]]);
+		expect(focused().textContent).toBe('Mark as not watched');
+		expect($('.fast-facts').textContent).toMatch(/^Watched/);
+		expect(mockSession.loadShow).toHaveBeenCalledTimes(2);
+		await press('BLUE BLUE BLUE');
+		expect(rowTitles()).not.toContain('Next episode');
+		mockApi.setWatched.mockRejectedValue(new Error('no'));
+		await press('OK RIGHT OK');
+		expect(focused().textContent).toBe('Mark as watched');
+		expect($('.fast-facts').textContent).toMatch(/^3 new episodes/);
+		expect(message()).toBe('That did not work. Try again.');
+	});
+
+	test('an episode watched on another device changes here too', async () => {
+		await begin();
+		await press('BLUE OK DOWN DOWN');
+		userData([{ItemId: 'e2', Played: true, PlaybackPositionTicks: 0}, {ItemId: 'e3', PlaybackPositionTicks: 20 * TICKS}]);
+		await settle(20);
+		expect(focused().dataset).toMatchObject({card: 'e2', played: 'true'});
+		expect(card('e3').querySelector('.fast-bar i').style.width).toBe('50%');
+	});
+
+	test('a long season has few cards in the page, and each one gets the focus once', async () => {
+		mockSession.loadShow.mockResolvedValue(showWith(Array.from({length: 64}, (_, i) => rawEpisode(`x${i + 1}`, 1, i + 1))));
+		await begin();
+		await press('BLUE OK DOWN');
+		const walk = async (name) => {
+			const seen = [focused().dataset.card];
+			for (let i = 0; i < 63; i++) {
+				await press(name);
+				seen.push(focused().dataset.card);
+				expect(focused().parentNode.children.length).toBeLessThanOrEqual(12);
+			}
+			return seen;
+		};
+		const all = Array.from({length: 64}, (_, i) => `x${i + 1}`);
+		expect(await walk('RIGHT')).toEqual(all);
+		expect(await walk('LEFT')).toEqual(all.reverse());
+	});
+
+	test('a move in the overview adds nothing, and names with HTML characters stay text', async () => {
+		const evil = '<img src=x id=evil>';
+		mockSession.loadShows.mockResolvedValue(libraries({
+			shows: [0, 1, 2].map((i) => parseMovie(rawShow(i, {Name: evil}))),
+			next: [0, 1, 2].map((i) => parseEpisode(rawEpisode(`n${i}`, 1, 1, {SeriesId: `s${i}`, Name: evil})))
+		}));
+		await begin();
+		await press('BLUE');
+		const changes = [];
+		const observer = new window.MutationObserver((list) => changes.push(...list));
+		observer.observe($('.fast-shelf'), {subtree: true, childList: true});
+		await press('RIGHT RIGHT LEFT');
+		observer.disconnect();
+		expect(changes).toEqual([]);
+		expect($('[data-fast-page]').textContent).toContain(evil);
+		expect(document.getElementById('evil')).toBeNull();
+	});
+});
+
+describe('Search', () => {
+	const brave = () => mockSession.loadMovies.mockResolvedValue([parseMovie(rawMovie(1, {Name: 'Brave'}))]);
+	const typed = () => $('[data-typed]').textContent;
+
+	test('it opens empty and explains how to type', async () => {
+		await begin();
+		await press('0');
+		expect(typed()).toBe('Search');
+		expect($$('[data-key]').map((entry) => entry.textContent)).toEqual([
+			'1Delete', '2abc', '3def', '4ghi', '5jkl', '6mno', '7pqrs', '8tuv', '9wxyz'
+		]);
+		expect(focused().dataset.key).toBe('1');
+		expect(emptyText()).toBe('Press each number once. For “Brave”, press 2 7 2 8 3.\nYou find movies, shows, anime, people and TV programmes.');
+		expect(hint()).toMatch(/^2–9\s*Type\s*1\s*Delete$/);
+		expect($('[data-view]')).toBeNull();
+	});
+
+	test('typing shows the letters and the results without a request', async () => {
+		brave();
+		await begin();
+		await press('0');
+		await settle(2000);
+		const requests = () => Object.values(mockSession).map((mock) => mock.mock.calls.length);
+		const before = requests();
+		await press('2 7 2');
+		expect(typed()).toBe('2abc7pqrs2abc');
+		expect(rowTitles()).toEqual(['Movies, shows and anime', 'People']);
+		expect($('[data-note]').textContent).toBe('');
+		expect(hint()).toMatch(/Results/);
+		await press('DOWN');
+		expect(focused().dataset.card).toBe('m1');
+		expect(hint()).toMatch(/^OK\s*Open\s*1\s*Delete\s*2–9\s*Type$/);
+		await press('DOWN');
+		expect(focused().textContent).toBe('Al Bravo2 titles');
+		await press('9 9');
+		expect(emptyText()).toBe('Nothing found. Press 1 to delete the last letter.');
+		expect(hint()).not.toMatch(/Results/);
+		expect(requests()).toEqual(before);
+		expect(mockSession.loadActors).toHaveBeenCalledTimes(1);
+	});
+
+	test('it says what is missing, and an error is tried again', async () => {
+		brave();
+		const first = later();
+		mockSession.loadActors.mockReturnValueOnce(first.promise);
+		await begin();
+		expect(mockSession.loadActors).not.toHaveBeenCalled();
+		await press('0 9');
+		expect(emptyText()).toBe('Searching. Not everything is loaded yet.');
+		await press('1 2 7');
+		expect($('[data-note]').textContent).toBe('Not everything is loaded yet');
+		first.reject(new Error('no'));
+		await settle(0);
+		expect($('[data-note]').textContent).toBe('Jellyfin did not answer. Trying again.');
+		await press('9');
+		expect(emptyText()).toBe('Jellyfin did not answer. Trying again.');
+		await settle(60000);
+		expect(emptyText()).toBe('Nothing found. Press 1 to delete the last letter.');
+	});
+
+	test('a running programme opens the player, and the same card has the focus after it', async () => {
+		await begin();
+		await press('0 6 3 9 7 2 DOWN');
+		expect(focused().textContent).toBe('News c0On now  ·  Channel 0');
+		expect(hint()).toMatch(/OK\s*Watch/);
+		await press('OK');
+		await settle(50);
+		expect(launches()).toEqual([{type: 'channel', channel: channels[0], lineup: channels.filter((channel) => channel.Id !== 'c39')}]);
+		await leaveApp();
+		expect(focused().dataset.card).toBe('c0-News');
+	});
+
+	test('a title page opened from it belongs to Search, and RETURN asks before it closes', async () => {
+		brave();
+		await begin();
+		await press('0 2 7 DOWN OK CHDN');
+		expect(pageName()).toBe('title');
+		expect($('[data-page][data-active="true"]').dataset.page).toBe('Search');
+		expect(hint()).not.toMatch(/CH/);
+		await press('RETURN');
+		expect(focused().dataset.card).toBe('m1');
+		await press('RETURN');
+		expect(message()).toBe('Press RETURN again to close Moonfin');
 	});
 });

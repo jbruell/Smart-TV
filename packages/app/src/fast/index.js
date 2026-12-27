@@ -3,8 +3,10 @@ import * as remoteControl from '../services/remoteControl';
 import * as userDataSync from '../services/userDataSync';
 import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
-import {FOLLOW, changeGuide, changeLibrary, createState, key, movieById, noGuide, setPerson, setUserData, top} from './logic';
-import {loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, restoreSession} from './session';
+import {
+	FOLLOW, changeGuide, changeLibrary, changeUserData, createState, key, movieById, noGuide, sectionOf, setPerson, setUserData, top
+} from './logic';
+import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession} from './session';
 import {afterFrame, createSpeed} from './speed';
 import {createView, showConnecting} from './view';
 
@@ -16,8 +18,9 @@ const EMPTY_GUIDE_KEPT = 60000;
 const TICK_MS = 30000;
 const QUIET_MS = 5000;
 const REST_MS = 1000;
-// How long BLUE and 0 wait for the second press.
-const ASK_MS = 700;
+const REST_CHECK_MS = 100;
+// The lists that a page shows.
+const LISTS = {movies: ['movies'], shows: ['shows'], anime: ['shows'], search: ['movies', 'shows', 'actors']};
 
 const KEY_NAMES = {
 	13: 'OK', 37: 'LEFT', 38: 'UP', 39: 'RIGHT', 40: 'DOWN', 10009: 'RETURN', 27: 'RETURN', 8: 'RETURN',
@@ -25,8 +28,6 @@ const KEY_NAMES = {
 };
 const nameOf = (code) => (code >= 48 && code <= 57 ? String(code - 48) : KEY_NAMES[code]);
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
-
-const MENU_LAUNCHES = {Search: {type: 'search'}, Settings: {type: 'settings'}};
 
 const closeOnBackOf = (settings) => (settings.exitConfirmation === false ? true : undefined);
 
@@ -74,8 +75,10 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	let closeApp = null;
 	// The last launch after which the server could not be asked about the account.
 	let unchecked = null;
-	// The page of the full app that opens unless another key comes.
-	let waiting = null;
+	// The loads that run now, by list, and the last answer that is shown, by title.
+	const loads = {};
+	const shownTurns = {};
+	let turns = 0;
 
 	const onTile = (e) => {
 		tile = e.detail;
@@ -105,14 +108,12 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	const draw = () => {
 		if (!away) view.draw(state);
 	};
-	const atRest = async (ms = REST_MS) => {
-		while (Date.now() - lastKeyAt < ms) await wait(ms);
+	const isResting = () => Date.now() - lastKeyAt >= REST_MS;
+	const atRest = async () => {
+		while (!isResting()) await wait(REST_MS);
 	};
-
-	const stopWaitingLaunch = () => {
-		clearTimeout(waiting);
-		waiting = null;
-	};
+	const listsOfPage = () => LISTS[sectionOf(state)] || [];
+	const isMissing = (name) => !state[name] || state.failed[name];
 
 	// ---- data ----
 
@@ -125,43 +126,81 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		changeGuide(state, next);
 		draw();
 	};
-	const loadLibrary = async () => {
-		const movies = await loadMovies();
-		await atRest();
-		changeLibrary(state, {movies});
+	const loaders = {
+		movies: async () => ({movies: await loadMovies()}),
+		shows: async () => loadShows(),
+		actors: async () => ({actors: await loadActors(atRest)})
+	};
+	const loadNow = async (name) => {
+		try {
+			const answer = await loaders[name]();
+			// A page that waits for the list gets it at once.
+			while (!isResting() && !listsOfPage().includes(name)) await wait(REST_CHECK_MS);
+			state.failed[name] = false;
+			changeLibrary(state, answer);
+		} catch (err) {
+			console.warn(`[fast] The ${name} did not load, trying again later:`, err);
+			state.failed[name] = true;
+		}
+		loads[name] = null;
 		draw();
+	};
+	// One request at a time for each list. With `again` a new one follows the one that runs.
+	const load = (name, again) => {
+		if (loads[name]) return again ? loads[name].then(() => load(name)) : loads[name];
+		loads[name] = loadNow(name);
+		return loads[name];
+	};
+	const attempt = async (step) => {
+		try {
+			await step();
+		} catch (err) {
+			console.warn('[fast] Loading failed, trying again later:', err);
+		}
 	};
 	// Loads what is missing or old, the most useful first.
 	const refresh = async () => {
 		if (loading) return;
 		loading = true;
-		try {
-			if (unchecked) await checkAfterApp(unchecked); // eslint-disable-line no-use-before-define
-			if (Date.now() - guideAt >= (noGuide(state) ? EMPTY_GUIDE_KEPT : GUIDE_KEPT)) await loadFullGuide();
-			if (!state.movies.length) await loadLibrary();
-			if (!boxesLoaded) {
+		if (unchecked) await attempt(() => checkAfterApp(unchecked)); // eslint-disable-line no-use-before-define
+		if (Date.now() - guideAt >= (noGuide(state) ? EMPTY_GUIDE_KEPT : GUIDE_KEPT)) await attempt(loadFullGuide);
+		for (const name of ['movies', 'shows']) {
+			if (isMissing(name)) await atRest();
+			if (isMissing(name)) await load(name);
+		}
+		if (!boxesLoaded) {
+			await attempt(async () => {
 				await atRest();
 				const boxes = await loadBoxes();
 				await atRest();
 				boxesLoaded = true;
 				changeLibrary(state, {boxes});
 				draw();
-			}
-		} catch (err) {
-			console.warn('[fast] Loading failed, trying again later:', err);
-		} finally {
-			loading = false;
+			});
 		}
+		if (state.failed.actors) load('actors');
+		loading = false;
 	};
 
 	const readTitle = async (id) => {
-		const details = await loadDetails(id);
-		changeLibrary(state, {details: {...state.details, [id]: details}});
-		if (details.raw?.UserData) setUserData(state, id, details.raw.UserData);
-		draw();
+		const turn = ++turns;
+		const isShow = movieById(state, id)?.series;
+		try {
+			const details = await (isShow ? loadShow(id) : loadDetails(id));
+			// An older answer never replaces a newer one.
+			if (turn < shownTurns[id]) return;
+			shownTurns[id] = turn;
+			changeLibrary(state, {details: {...state.details, [id]: details}});
+			if (details.raw?.UserData) setUserData(state, id, details.raw.UserData);
+			draw();
+		} catch (err) {
+			console.warn('[fast] The title did not load:', err);
+			if (isShow && !away && top(state).id === id) view.message('The episodes did not load');
+		}
 	};
 	const openTitle = (id) => {
-		if (!state.details[id]) readTitle(id).catch((err) => console.warn('[fast] The title did not load:', err));
+		const details = state.details[id];
+		if (!details || details.play === null) readTitle(id);
 	};
 	const openPerson = async (id) => {
 		try {
@@ -176,6 +215,9 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	const mark = async (request, id, before) => {
 		try {
 			await request;
+			if (before.Played === undefined || !movieById(state, id)?.series) return;
+			changeLibrary(state, {next: state.next.filter((episode) => episode.showId !== id)});
+			await readTitle(id);
 		} catch (err) {
 			console.warn('[fast] The server refused the mark:', err);
 			setUserData(state, id, before);
@@ -190,9 +232,11 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		stopListening = [
 			onMessage((message) => {
 				if (message?.MessageType !== 'UserDataChanged' || (message.Data?.UserId && message.Data.UserId !== user?.Id)) return;
-				const changed = (message.Data?.UserDataList || []).filter((entry) => movieById(state, entry.ItemId));
-				changed.forEach((entry) => setUserData(state, entry.ItemId, entry));
-				if (changed.length) draw();
+				const changes = {};
+				(message.Data?.UserDataList || []).forEach((entry) => {
+					changes[entry.ItemId] = entry;
+				});
+				if (changeUserData(state, changes)) draw();
 			}),
 			onConnectionChange((open) => {
 				if (open) reportCapabilities({unlessRecent: true});
@@ -222,7 +266,6 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	const openAppForGood = () => {
 		away = true;
-		stopWaitingLaunch();
 		unlisten();
 		window.removeEventListener('keydown', onKeyDown, true); // eslint-disable-line no-use-before-define
 		window.removeEventListener('keyup', onKeyUp, true); // eslint-disable-line no-use-before-define
@@ -254,15 +297,15 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			changeLibrary(state, choicesOf(session.settings));
 			draw();
 		}
-		if (launch.type === 'play') await readTitle(launch.item.Id);
-		else if (launch.type !== 'channel') await loadLibrary();
+		if (launch.type === 'channel') return;
+		if (launch.type === 'play') await readTitle(launch.item.SeriesId || launch.item.Id);
+		else load('movies', true);
+		if (launch.type !== 'play' || launch.item.SeriesId) load('shows', true);
 	};
 
 	const handOff = async (launch) => {
 		if (away) return;
 		away = true;
-		stopWaitingLaunch();
-		state.asked = '';
 		carried = held !== null;
 		view.message('Opening', true);
 		await new Promise(afterFrame);
@@ -306,22 +349,19 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			case 'channel':
 				return handOff({type: 'channel', channel: command.channel, lineup: command.lineup});
 			case 'play':
-				return handOff({
-					type: 'play', item: command.movie.raw, resume: command.resume,
+				return handOff({type: 'play', item: command.movie.raw, resume: command.resume,
 					options: command.resume ? undefined : {startPositionTicks: 0}
 				});
-			case 'menu': {
-				const launch = () => handOff(MENU_LAUNCHES[command.name] || {type: 'library', name: command.name});
-				if (!state.asked) return launch();
-				waiting = setTimeout(launch, ASK_MS);
-				return null;
-			}
+			case 'settings':
+				return handOff({type: 'settings'});
 			case 'title':
 				return openTitle(command.id);
 			case 'person':
 				return openPerson(command.id);
 			case 'watched':
-				return mark(api.setWatched(command.id, command.value), command.id, {Played: before.played, PlaybackPositionTicks: before.ticks});
+				return mark(api.setWatched(command.id, command.value), command.id, {
+					Played: before.played, PlaybackPositionTicks: before.ticks, UnplayedItemCount: before.unplayed
+				});
 			case 'favourite':
 				return mark(api.setFavorite(command.id, command.value), command.id, {IsFavorite: !command.value});
 			default:
@@ -332,14 +372,15 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	// ---- keys ----
 
 	const press = (name, fromRemote) => {
-		stopWaitingLaunch();
 		const page = top(state);
+		const [base] = state.stack;
 		const movie = page.type === 'title' ? movieById(state, page.id) : null;
 		state.now = Date.now();
 		const command = key(state, name);
 		view.draw(state);
 		view.message(state.message);
 		if (top(state) !== page) speed.page();
+		if (state.stack[0] !== base) listsOfPage().filter((list) => !state[list]).forEach((list) => load(list));
 		// Another client pressing back never closes the app on the viewer.
 		if (command && !(command.type === 'exit' && fromRemote)) run(command, movie);
 	};
@@ -361,11 +402,6 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		held = code;
 		const name = nameOf(code);
 		if (repeated && !ARROWS.includes(name)) return;
-		if (!name || name === 'INFO') {
-			if (waiting) view.message('');
-			stopWaitingLaunch();
-			state.asked = '';
-		}
 		if (!name) return;
 		lastKeyAt = Date.now();
 		speed.key();
@@ -381,10 +417,6 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	const onVisibility = () => {
 		held = null;
-		if (document.hidden) {
-			stopWaitingLaunch();
-			state.asked = '';
-		}
 		if (document.hidden || away) return;
 		state.now = Date.now();
 		draw();

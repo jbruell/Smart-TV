@@ -467,8 +467,10 @@ describe('over the player', () => {
 		await press('RETURN 4 2');
 		expect(played()).toEqual(['c40', 'c41']);
 		expect(lineupOf(1)).toBe(lineupOf(0));
-		// The next channel did not start, so the player has its old lineup again.
+		// The next channel did not start, so the player has its old lineup again. The guide has built new ones since.
+		await settle(MIN);
 		await press('LEFT CHUP OK');
+		expect(player.play.mock.calls[2][1]).not.toBe(lineupOf(0));
 		change({item: numbered[41], lineup: lineupOf(0)});
 		await press('LEFT');
 		expect(title()).toBe('B');

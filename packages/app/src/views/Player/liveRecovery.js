@@ -29,6 +29,12 @@ const PROVEN_AFTER_MS = 20000;
 const FIRST_FRAME_TIMEOUT_MS = 30000;
 const MID_STREAM_STALL_TIMEOUT_MS = 8000;
 
+// A player can fall behind for good while it still says it plays and never
+// buffers. A longer gap between reports means the app slept, not a slow player.
+const SLOW_WINDOW_MS = 15000;
+const SLOW_RATE = 0.9;
+const REPORT_GAP_MS = 5000;
+
 const gapBefore = (attempt) => {
 	if (attempt === 2) return GAP_BEFORE_ATTEMPT_2_MS;
 	if (attempt === 3) return GAP_BEFORE_ATTEMPT_3_MS;
@@ -83,6 +89,8 @@ export const createLiveRecovery = ({
 	// Only a pause the viewer asked for tells a stall from a pause, since a video
 	// element that fails to open reads as paused too.
 	let viewerPaused = false;
+	// The first and the last report of the speed measurement under way.
+	let speedWindow = null;
 
 	const actuallyPlaying = () => player.playing && !player.buffering;
 	// Short of a viewer pause, only buffering or no frame yet counts. Not playing
@@ -120,6 +128,7 @@ export const createLiveRecovery = ({
 
 	const endWatch = () => {
 		watchActive = false;
+		speedWindow = null;
 		disarm();
 	};
 
@@ -175,6 +184,7 @@ export const createLiveRecovery = ({
 		player.playing = false;
 		player.buffering = false;
 		viewerPaused = false;
+		speedWindow = null;
 		watchActive = true;
 		arm();
 	};
@@ -195,6 +205,43 @@ export const createLiveRecovery = ({
 			retryTimer = null;
 			recover(trigger, armedFor);
 		}, wait);
+	};
+
+	const gapLeft = () => {
+		if (lastAt == null) return 0;
+		const sinceLast = now() - lastAt;
+		return sinceLast >= RECOVERY_WINDOW_MS ? 0 : gapBefore(attempts + 1) - sinceLast;
+	};
+
+	const checkSpeed = (position) => {
+		if (!watchActive || inFlight || viewerPaused || !actuallyPlaying()) {
+			speedWindow = null;
+			return;
+		}
+		// AVPlay may leave the time out or give it as a string.
+		const ms = Number(position ?? NaN);
+		if (!Number.isFinite(ms)) return;
+		const report = {at: now(), ms};
+		const {start, last} = speedWindow || {};
+		if (!last || Math.abs(report.at - last.at) > REPORT_GAP_MS || ms < last.ms) {
+			speedWindow = {start: report, last: report};
+			return;
+		}
+		speedWindow.last = report;
+		const elapsed = report.at - start.at;
+		if (elapsed < SLOW_WINDOW_MS) return;
+		const rate = (ms - start.ms) / elapsed;
+		if (rate >= SLOW_RATE) {
+			speedWindow = {start: report, last: report};
+			return;
+		}
+		// A slow player still reports playing, which would restore the budget and
+		// drop a held retry. So the window stays open until the gap is over.
+		cancelProven();
+		if (gapLeft() > 0) return;
+		speedWindow = null;
+		log(`Live speed: the player ran at ${rate.toFixed(2)} of the clock, recovering`);
+		recover('slow');
 	};
 
 	recover = async (trigger, heldFor) => {
@@ -281,10 +328,12 @@ export const createLiveRecovery = ({
 
 		/**
 		 * What the player reports about itself. Any field left out keeps its last value.
-		 * @param {{playing?: boolean, buffering?: boolean}} next
+		 * @param {{playing?: boolean, buffering?: boolean, position?: number}} next - position is
+		 *   the play time in ms, and a player that leaves it out is never seen as slow
 		 */
-		update (next) {
+		update ({position, ...next}) {
 			Object.assign(player, next);
+			if (next.buffering != null && position == null) speedWindow = null;
 			if (actuallyPlaying()) {
 				frameSeen = true;
 				setStatus(null);
@@ -294,6 +343,7 @@ export const createLiveRecovery = ({
 				}
 				armProven();
 			}
+			checkSpeed(position);
 			evaluate();
 		},
 
@@ -303,6 +353,7 @@ export const createLiveRecovery = ({
 		 */
 		setPaused (paused) {
 			viewerPaused = paused;
+			speedWindow = null;
 			evaluate();
 		},
 

@@ -3,10 +3,12 @@ import {createLiveRecovery} from './liveRecovery';
 let clock;
 let directPlay;
 let calls;
+let logs;
 let reResolveResult;
 
 const setup = ({withReload = false} = {}) => {
 	calls = [];
+	logs = [];
 	reResolveResult = () => Promise.resolve();
 	const recovery = createLiveRecovery({
 		reResolve: (route) => {
@@ -24,6 +26,7 @@ const setup = ({withReload = false} = {}) => {
 		onLost: () => calls.push(['lost']),
 		onStatus: (status) => calls.push(['status', status && status.attempt]),
 		isDirectPlay: () => directPlay,
+		log: (message) => logs.push(message),
 		now: () => clock
 	});
 	recovery.tuned();
@@ -322,6 +325,119 @@ describe('the stall watchdog', () => {
 		recovery.abandon('stopped');
 		await advance(60000);
 		expect(reResolves()).toHaveLength(0);
+	});
+});
+
+describe('a player that falls behind the clock', () => {
+	let position;
+	const direct = {disableDirectPlay: false, forceTranscode: false};
+	beforeEach(() => { position = 5000000; });
+
+	const run = async (recovery, ms, rate, every = 500) => {
+		for (let i = 0; i < ms / every; i++) {
+			await advance(every);
+			position += every * rate;
+			recovery.update({playing: true, position});
+		}
+	};
+	const started = () => {
+		const recovery = setup();
+		recovery.update({playing: true, position});
+		return recovery;
+	};
+
+	test.each([0.43, 0.84])('a channel that plays at %s of the clock is reopened once after 15s', async (rate) => {
+		const recovery = started();
+		await run(recovery, 14500, rate);
+		expect(reResolves()).toHaveLength(0);
+		await run(recovery, 5500, rate);
+		expect(reResolves()).toEqual([direct]);
+		expect(logs.join()).toContain('Live recovery: slow, attempt 1');
+	});
+
+	test.each([1, 0.95])('a channel that plays at %s of the clock for 2 hours is left alone', async (rate) => {
+		await run(started(), 7200000, rate, 4000);
+		expect(reResolves()).toHaveLength(0);
+	});
+
+	test('buffering, a pause and a sleeping app start the measurement over', async () => {
+		const recovery = started();
+		for (let i = 0; i < 4; i++) {
+			await run(recovery, 10000, 1);
+			recovery.update({buffering: true});
+			await run(recovery, 7000, 0);
+			recovery.update({buffering: false});
+			await run(recovery, 10000, 1);
+			recovery.update({playing: false});
+			recovery.setPaused(true);
+			await run(recovery, 20000, 0);
+			recovery.setPaused(false);
+			await run(recovery, 10000, 1);
+			await advance(5001);
+		}
+		expect(reResolves()).toHaveLength(0);
+	});
+
+	test.each([-60000, 60000])('a jump of %sms is not slow, but a slow player after it is', async (jump) => {
+		const recovery = started();
+		await run(recovery, 10000, 1);
+		position += jump;
+		await run(recovery, 30000, 1);
+		expect(reResolves()).toHaveLength(0);
+		await run(recovery, 35000, 0.5);
+		expect(reResolves().length).toBeGreaterThan(0);
+	});
+
+	test('a player that stays slow spends the budget with its gaps and is given up', async () => {
+		const recovery = started();
+		await run(recovery, 15000, 0.5);
+		expect(reResolves()).toHaveLength(1);
+		await run(recovery, 15500, 0.5);
+		expect(reResolves()).toHaveLength(2);
+		await run(recovery, 19500, 0.5);
+		expect(reResolves()).toHaveLength(2);
+		await run(recovery, 500, 0.5);
+		expect(reResolves()).toHaveLength(3);
+		await run(recovery, 60000, 0.5);
+		expect(reResolves()).toHaveLength(3);
+		expect(calls.slice(-2)).toEqual([['release'], ['lost']]);
+	});
+
+	test('a player that runs normally after the reopen gets its budget back', async () => {
+		const recovery = started();
+		await run(recovery, 15000, 0.5);
+		await run(recovery, 21000, 1);
+		await run(recovery, 30000, 0.5);
+		const attempts = calls.filter(([name, attempt]) => name === 'status' && attempt != null).map(([, attempt]) => attempt);
+		expect(attempts.slice(0, 2)).toEqual([1, 1]);
+	});
+
+	test('late reports after the viewer left do not reopen the channel', async () => {
+		const recovery = started();
+		await run(recovery, 14500, 0.5);
+		recovery.abandon('stopped');
+		await run(recovery, 60000, 0.5);
+		expect(reResolves()).toHaveLength(0);
+	});
+
+	test('a report without a usable position is never slow', async () => {
+		const recovery = started();
+		for (const unusable of [undefined, null, '00:01:20']) {
+			for (let i = 0; i < 60; i++) {
+				await advance(500);
+				recovery.update({playing: true, position: unusable});
+			}
+		}
+		expect(reResolves()).toHaveLength(0);
+	});
+
+	test('a position given as a string is measured like a number', async () => {
+		const recovery = started();
+		for (let i = 1; i <= 32; i++) {
+			await advance(500);
+			recovery.update({playing: true, position: String(position + (i * 250))});
+		}
+		expect(reResolves()).toHaveLength(1);
 	});
 });
 

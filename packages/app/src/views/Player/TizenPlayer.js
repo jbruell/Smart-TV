@@ -894,11 +894,11 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				});
 				handleErrorCallbackRef.current?.();
 			},
-			oncurrentplaytime: () => {
+			oncurrentplaytime: (position) => {
 				if (pausedErrorRef.current) pausedErrorRef.current = null;
 				sourcePlayedRef.current = true;
 				reconnectRef.current?.playing();
-				liveRecoveryRef.current?.update({playing: true});
+				liveRecoveryRef.current?.update({playing: true, position});
 				const now = Date.now();
 				if (now - lastTrackAttemptRef.current >= 500) {
 					lastTrackAttemptRef.current = now;

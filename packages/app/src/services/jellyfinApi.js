@@ -8,7 +8,7 @@ import {getPlatform} from '../platform';
 import {makeUserRoutes, trimQuerySeparator, legacyAuthHeader, buildUserImageUrl} from '../utils/serverRoutes';
 import * as userDataSync from './userDataSync';
 import {SUPPORTED_COMMANDS} from './remoteControl';
-import {createPlexApi, withEveryMethod} from './plexApi';
+import {createPlexApi, withEveryMethod} from './plexClient';
 import {isPlexServer, registerPlexServer} from '../utils/plexUrls';
 const APP_VERSION = packageJson.version;
 
@@ -1059,7 +1059,7 @@ const plexApiFor = (readUrl, readToken, readUserId) => withEveryMethod(createPle
 	getUserName: () => savedUserName(readUrl(), readUserId())
 }), methodNames);
 
-const plexMethods = plexApiFor(() => currentServer, () => accessToken, () => currentUser);
+const plexMethods = () => plexApiFor(() => currentServer, () => accessToken, () => currentUser);
 
 let plexActive = false;
 
@@ -1075,7 +1075,7 @@ const applyServerType = () => {
 			if (!Object.prototype.hasOwnProperty.call(jellyfinMethods, name)) delete api[name];
 		});
 	}
-	Object.assign(api, wantPlex ? plexMethods : jellyfinMethods);
+	Object.assign(api, wantPlex ? plexMethods() : jellyfinMethods);
 };
 
 /**

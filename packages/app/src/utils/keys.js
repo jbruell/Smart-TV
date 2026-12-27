@@ -189,8 +189,11 @@ export const ESSENTIAL_KEY_NAMES = [
 	'MediaRewind',
 	'MediaFastForward',
 	'MediaPlayPause',
-	// Red takes a track out of a playlist. The other color keys stay with the TV.
+	// The fast pages use all four color keys.
 	'ColorF0Red',
+	'ColorF1Green',
+	'ColorF2Yellow',
+	'ColorF3Blue',
 	'Info',
 	'Search',
 	'ChannelUp',

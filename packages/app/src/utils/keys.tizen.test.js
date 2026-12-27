@@ -21,4 +21,9 @@ describe('remote shortcuts on Tizen', () => {
 	test('the buttons are registered, or the TV keeps them', () => {
 		['Caption', 'MTS', 'Guide', 'MediaRecord', 'ChannelList'].forEach((name) => expect(ESSENTIAL_KEY_NAMES).toContain(name));
 	});
+
+	test('takes every key of the fast pages from the TV', () => {
+		['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', 'ChannelUp', 'ChannelDown', 'Guide', 'Info', '0', '9']
+			.forEach((name) => expect(ESSENTIAL_KEY_NAMES).toContain(name));
+	});
 });

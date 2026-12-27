@@ -26,7 +26,7 @@ const mockForget = () => [mockVideo, mockPlayback].forEach((mocked) => Object.ke
 	mocked[name] = null;
 }));
 const mockSettings = {seekStep: 10, unpauseRewind: 0};
-let mockPopups, mockPromptShown;
+let mockPopups, mockPromptShown, mockStartSubtitle;
 const mockGetEpisodes = jest.fn();
 
 jest.mock('react/jsx-dev-runtime', () => {
@@ -45,7 +45,7 @@ jest.mock('../../services/serverLogger', () => ({__esModule: true, default: {pla
 jest.mock('../../services/storage', () => ({getFromStorage: async () => null, saveToStorage: async () => {}}));
 jest.mock('../../services/deviceProfile', () => ({getDeviceCapabilities: async () => ({})}));
 jest.mock('./initialAudio', () => ({resolveSeriesAudio: async () => null}));
-jest.mock('./initialSubtitle', () => ({resolveInitialSubtitle: async () => null}));
+jest.mock('./initialSubtitle', () => ({resolveInitialSubtitle: async () => mockStartSubtitle}));
 jest.mock('../../context/SettingsContext', () => ({useSettings: () => ({settings: mockSettings, updateSetting: () => {}})}));
 jest.mock('../../context/SyncPlayContext', () => ({useSyncPlay: () => ({isInGroup: false, lastCommand: null})}));
 jest.mock('@enact/spotlight', () => ({__esModule: true, default: {focus: () => false, pause: () => {}, resume: () => {}}}));
@@ -73,7 +73,7 @@ const audioStreams = [{index: 1, codec: 'aac'}, {index: 2, codec: 'aac'}];
 const info = {url: 'http://server/v', playMethod: 'Transcode', audioStreams, selectedAudioStreamIndex: 1, subtitleStreams: [], runTimeTicks: 60000000000, mediaSource: {}};
 const movie = {Id: 'm1', Type: 'Movie', Name: 'Heat'};
 const other = {Id: 'm2', Type: 'Movie', Name: 'Ronin'};
-let player, overPlayer;
+let player, overPlayer, mockRerender;
 
 const settle = (ms = 0) => act(async () => {
 	await jest.advanceTimersByTimeAsync(ms);
@@ -81,6 +81,7 @@ const settle = (ms = 0) => act(async () => {
 const open = async (props) => {
 	const view = render(<Player item={movie} onBack={() => {}} onPlayNext={jest.fn()} overPlayer={overPlayer} {...props} />);
 	await settle(4000);
+	mockRerender = (item) => view.rerender(<Player item={item} onBack={() => {}} overPlayer={overPlayer} />);
 	return view;
 };
 const press = async (keyCode) => {
@@ -98,6 +99,7 @@ beforeEach(() => {
 	jest.spyOn(console, 'log').mockImplementation(() => {});
 	mockForget();
 	mockPromptShown = false;
+	mockStartSubtitle = null;
 	mockGetEpisodes.mockReset().mockResolvedValue({Items: [{Id: 'e9'}]});
 	mockPlayback.getPlaybackInfo.mockResolvedValue(info);
 	overPlayer = {
@@ -310,4 +312,115 @@ test('a skip prompt does not make the player busy', async () => {
 	expect(player.state()).toMatchObject({busy: false, prompt: true});
 	act(() => player.controls());
 	expect(player.state().prompt).toBe(false);
+});
+
+const burnIns = [{index: 4, isBurnIn: true}, {index: 5, isBurnIn: true}];
+const later = () => {
+	const answer = {};
+	answer.promise = new Promise((resolve, reject) => Object.assign(answer, {resolve, reject}));
+	return answer;
+};
+const choose = async (kind, index) => {
+	await act(async () => player[kind](index));
+	await settle(100);
+};
+const openBurnedIn = async (subtitleStreams, props) => {
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams});
+	mockPlayback.changeSubtitleStream.mockResolvedValue({...info, url: 'http://server/burned'});
+	await open(props);
+	await act(async () => player.subtitle(4));
+	await settle(5000);
+};
+
+test('a refused subtitle switch sends one request, also when the start track never loaded', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	mockStartSubtitle = burnIns[0];
+	mockPlayback.getPlaybackInfo.mockResolvedValueOnce({...info, subtitleStreams: burnIns}).mockRejectedValueOnce(new Error('offline'));
+	await open();
+	expect(player.state().subtitleIndex).toBe(-1);
+	mockPlayback.changeSubtitleStream.mockRejectedValue(new Error('offline'));
+	await choose('subtitle', 5);
+	expect(mockPlayback.changeSubtitleStream).toHaveBeenCalledTimes(1);
+	expect(player.state().subtitleIndex).toBe(-1);
+});
+
+test('a burned in track stays removable when Off is refused after a newer choice', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	await openBurnedIn([burnIns[0], {index: 6, isTextBased: true}]);
+	const off = later();
+	mockPlayback.changeSubtitleStream.mockReturnValueOnce(off.promise).mockRejectedValue(new Error('offline'));
+	await choose('subtitle', -1);
+	await choose('subtitle', 6);
+	await act(async () => off.reject(new Error('offline')));
+	await settle(100);
+	expect(player.state().subtitleIndex).toBe(4);
+	mockPlayback.changeSubtitleStream.mockClear().mockResolvedValue({...info, url: 'http://server/clean'});
+	await choose('subtitle', -1);
+	expect(mockPlayback.changeSubtitleStream.mock.calls[0][0]).toBe(-1);
+});
+
+test('Off while a burned in track loads keeps its stream away', async () => {
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams: burnIns});
+	const burned = later();
+	mockPlayback.changeSubtitleStream.mockReturnValue(burned.promise);
+	await open();
+	await choose('subtitle', 4);
+	await choose('subtitle', -1);
+	const opened = mockVideo.avplayOpen.mock.calls.length;
+	await act(async () => burned.resolve({...info, url: 'http://server/burned'}));
+	await settle(5000);
+	expect(mockVideo.avplayOpen.mock.calls).toHaveLength(opened);
+	expect(player.state().subtitleIndex).toBe(-1);
+});
+
+test('a start track that never maps does not show over Off', async () => {
+	const embedded = {index: 3, isEmbeddedNative: true, isTextBased: true};
+	mockStartSubtitle = embedded;
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, playMethod: 'DirectPlay', subtitleStreams: [embedded]});
+	await open();
+	await choose('subtitle', -1);
+	await settle(8000);
+	// The player looks for the start track again with each report of the time.
+	await act(async () => listener().oncurrentplaytime(9000));
+	expect(mockPlayback.fetchSubtitleData).not.toHaveBeenCalled();
+});
+
+test('two refused audio choices leave the track that plays checked', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, audioStreams: [...audioStreams, {index: 3, codec: 'aac'}]});
+	await open();
+	const answers = [later(), later()];
+	mockPlayback.changeAudioStream.mockReturnValueOnce(answers[0].promise).mockReturnValueOnce(answers[1].promise);
+	await choose('audio', 2);
+	await choose('audio', 3);
+	for (const answer of answers) await act(async () => answer.reject(new Error('offline')));
+	expect(player.state().audioIndex).toBe(1);
+});
+
+test('a subtitle choice during a live reconnect keeps the held retry', async () => {
+	mockPlayback.getPlaybackInfo.mockResolvedValue({...info, subtitleStreams: burnIns});
+	await open({item: channel});
+	act(() => listener().oncurrentplaytime(1000));
+	mockPlayback.getPlaybackInfo.mockRejectedValue(new Error('offline'));
+	act(() => listener().onbufferingstart());
+	await settle(9000);
+	const tried = mockPlayback.getPlaybackInfo.mock.calls.length;
+	await choose('subtitle', 4);
+	await settle(11000);
+	expect(mockPlayback.getPlaybackInfo.mock.calls.length).toBeGreaterThan(tried);
+});
+
+test('a reopen that ends after the channel changed leaves the new one alone', async () => {
+	await open({item: channel});
+	act(() => listener().oncurrentplaytime(1000));
+	const prepared = later();
+	mockVideo.avplayPrepare.mockReturnValueOnce(prepared.promise);
+	act(() => listener().onbufferingstart());
+	await settle(9000);
+	mockRerender({...channel, Id: 'c2'});
+	await settle(4000);
+	const started = mockPlayback.reportStart.mock.calls.length;
+	await act(async () => prepared.resolve());
+	await settle(4000);
+	expect(mockPlayback.reportStart).toHaveBeenCalledTimes(started);
 });

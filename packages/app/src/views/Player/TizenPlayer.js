@@ -300,6 +300,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const loadedItemRef = useRef(null);
 	const switchTurnRef = useRef(0);
 	const subtitleChoiceRef = useRef(0);
+	// The tracks that really play, for the check mark to fall back to when the server refuses another one.
+	const playingSubtitleRef = useRef({index: -1});
+	const playingAudioRef = useRef(null);
 	const reloadPlaybackRef = useRef(null);
 	// re-arms server reporting when playback resumes after a background stop
 	const resumeReportingRef = useRef(null);
@@ -965,12 +968,17 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		liveRecoveryRef.current?.setPaused(isPausedRef.current);
 	}, []);
 
-	const reloadWithSubtitleIndex = useCallback(async (subIndex, isCurrent = sameItemCheck()) => {
+	const reloadWithSubtitleIndex = useCallback(async (subIndex, burnedIn, isCurrent) => {
 		const currentPositionTicks = Math.floor(avplayGetCurrentTime() * 10000);
 		const result = await playback.changeSubtitleStream(subIndex, isCurrent);
 		if (!isCurrent()) return;
+		// From here on the stream is the new one, whatever is chosen next.
+		burnInSubtitleRef.current = burnedIn;
+		// Nothing to open during a live reconnect, and its held retry has to stay.
+		if (!result?.url) return;
 		giveSwitchTime();
-		await restartFromResult(result, currentPositionTicks, () => !isCurrent());
+		const sameItem = sameItemCheck();
+		await restartFromResult(result, currentPositionTicks, () => !sameItem());
 	}, [restartFromResult, sameItemCheck, giveSwitchTime]);
 
 	// ==============================
@@ -1329,7 +1337,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		}, route);
 		// Another channel took over while this one was asked for.
 		if (!stillCurrent()) return;
-		if (!await restartFromResult(result, 0)) throw new Error('No playable stream for the channel');
+		const restarted = await restartFromResult(result, 0, () => !stillCurrent());
+		if (!stillCurrent()) return;
+		if (!restarted) throw new Error('No playable stream for the channel');
 		keepAudioTrack(result);
 	}, [item, playMethod, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, directAllowed, restartFromResult, stopTimeUpdatePolling, selectedAudioIndex, keepAudioTrack]);
 
@@ -1360,6 +1370,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			setNextEpisode(null);
 			setIsSeeking(false);
 			setSelectedAudioIndex(null);
+			playingAudioRef.current = null;
+			playingSubtitleRef.current = {index: -1};
 			// A video taking over from music opens on its own screen, not the music player's.
 			setIsAudioMode((wasAudio) => wasAudio && (item?.MediaType === 'Audio' || item?.Type === 'Audio'));
 			setError(null);
@@ -1542,6 +1554,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				const selectInitialSubtitle = (sub) => {
 					if (!sub) return;
 					setSelectedSubtitleIndex(sub.index);
+					playingSubtitleRef.current = {index: sub.index};
 					pendingSubAction = decideSubtitleAction(sub);
 					if (sub.isBurnIn) {
 						// The server bakes these into the video, so the track only exists
@@ -1560,8 +1573,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				const loadSubtitleAssets = async (action) => {
 					const sub = action?.stream;
 					if (!sub) return;
-					const choice = subtitleChoiceRef.current;
-					const stillWanted = () => stillCurrent() && choice === subtitleChoiceRef.current;
+					const drawn = playingSubtitleRef.current;
+					const stillWanted = () => stillCurrent() && drawn === playingSubtitleRef.current;
 					if (action.type === 'ass') {
 						await startAssRenderer(sub, stillWanted);
 					} else if (action.type === 'text') {
@@ -1610,6 +1623,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 
 				const turnSubtitlesOff = () => {
 					setSelectedSubtitleIndex(-1);
+					playingSubtitleRef.current = {index: -1};
 					setSubtitleTrackEvents(null);
 				};
 
@@ -1637,6 +1651,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 						burnInSubtitleRef.current = burnInPendingSub.index;
 					} catch (err) {
 						console.error('[Player] Burn in subtitle negotiation failed:', err);
+						turnSubtitlesOff();
 					}
 				}
 
@@ -2406,6 +2421,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	}, [startSleepTimer, closeModal]);
 
 	const applyAudioSelection = useCallback(async (index, shouldClose = true) => {
+		playingAudioRef.current ??= selectedAudioIndex;
 		setSelectedAudioIndex(index);
 		// Saved here rather than after the switch, because switching leaves by several
 		// routes and the choice was made either way.
@@ -2439,6 +2455,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 					if (tizenAudioIndex != null) {
 						giveSwitchTime();
 						avplaySelectTrack('AUDIO', tizenAudioIndex);
+						playingAudioRef.current = index;
 						playback.updateCurrentSession({audioStreamIndex: index});
 						console.log('[Player] Switched audio track natively, jellyfinIndex:', index, 'tizenIndex:', tizenAudioIndex);
 						return;
@@ -2457,10 +2474,11 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				console.log('[Player] Switching audio track via stream reload for', playMethod, '- resuming from', currentPositionTicks);
 				giveSwitchTime();
 				await restartFromResult(result, currentPositionTicks, () => !isCurrent());
+				if (isCurrent()) playingAudioRef.current = index;
 			}
 		} catch (err) {
 			console.error('[Player] Failed to change audio:', err);
-			if (isCurrent()) setSelectedAudioIndex((chosen) => (chosen === index ? selectedAudioIndex : chosen));
+			if (isCurrent()) setSelectedAudioIndex((chosen) => (chosen === index ? playingAudioRef.current : chosen));
 		}
 	}, [item, playMethod, closeModal, restartFromResult, audioStreams, selectedAudioIndex, settings, sameItemCheck, giveSwitchTime]);
 
@@ -2470,21 +2488,38 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (!isNaN(index)) applyAudioSelection(index);
 	}, [applyAudioSelection]);
 
-	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true, save = true) => {
+	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true) => {
 		clearSubtitleFetch();
 		// Saved first, because the viewer may leave before the track is there.
-		if (save) saveSubtitlePref(item, index, streamList || []);
-		// A reload still counts after a newer choice, but what the old one would draw does not.
+		saveSubtitlePref(item, index, streamList || []);
 		const sameItem = sameItemCheck();
 		const choice = ++subtitleChoiceRef.current;
 		const isCurrent = () => sameItem() && choice === subtitleChoiceRef.current;
-		// A refused reload keeps the track from before, as a refused audio switch does.
-		const refused = async (err, burnedIn) => {
-			console.error('[Player] Subtitle reload failed:', err);
+		setSelectedSubtitleIndex(index);
+		const stream = index === -1 ? undefined : streamList.find((s) => s.index === index);
+
+		// The server bakes a burn in track into the video, so getting one in or out needs a fresh stream.
+		// Nothing on screen changes before it is there, so a refusal only has the check mark to put back.
+		const burnedIn = stream?.isBurnIn ? index : null;
+		if (burnedIn !== burnInSubtitleRef.current) {
+			try {
+				await reloadWithSubtitleIndex(index, burnedIn, isCurrent);
+			} catch (err) {
+				console.error('[Player] Subtitle reload failed:', err);
+				if (!isCurrent()) return;
+				setSelectedSubtitleIndex(playingSubtitleRef.current.index);
+				if (shouldClose) closeModal();
+				return;
+			}
 			if (!isCurrent()) return;
-			burnInSubtitleRef.current = burnedIn;
-			await applySubtitleSelection(selectedSubtitleIndex, streamList, shouldClose, false); // eslint-disable-line no-use-before-define
-		};
+		}
+
+		// A later choice that is still loading, or gets refused, leaves this one being drawn.
+		const drawn = {index};
+		playingSubtitleRef.current = drawn;
+		const isDrawn = () => sameItem() && drawn === playingSubtitleRef.current;
+		// A start track that has not mapped yet must not come up over this choice.
+		if (pendingTracksRef.current) pendingTracksRef.current.subApplied = true;
 		if (pgsRendererRef.current) {
 			disposePgsRenderer(pgsRendererRef.current);
 			pgsRendererRef.current = null;
@@ -2498,42 +2533,13 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		}
 
 		if (index === -1) {
-			setSelectedSubtitleIndex(-1);
 			setSubtitleTrackEvents(null);
 			setCurrentSubtitleText(null);
 			useNativeSubtitleRef.current = false;
 			activeNativeSubRef.current = null;
 			if (subtitleTimeoutRef.current) clearTimeout(subtitleTimeoutRef.current);
 			avplaySetSilentSubtitle(true);
-			if (burnInSubtitleRef.current != null) {
-				const burnedIn = burnInSubtitleRef.current;
-				burnInSubtitleRef.current = null;
-				try {
-					await reloadWithSubtitleIndex(-1, sameItem);
-				} catch (err) {
-					await refused(err, burnedIn);
-					return;
-				}
-				if (!isCurrent()) return;
-			}
 		} else {
-			setSelectedSubtitleIndex(index);
-			const stream = streamList.find((s) => s.index === index);
-
-			// leaving a burned in track needs a fresh stream without it, or the
-			// old subtitle stays baked into the video under the new selection
-			if (burnInSubtitleRef.current != null && !(stream && stream.isBurnIn)) {
-				const burnedIn = burnInSubtitleRef.current;
-				burnInSubtitleRef.current = null;
-				try {
-					await reloadWithSubtitleIndex(index, sameItem);
-				} catch (err) {
-					await refused(err, burnedIn);
-					return;
-				}
-				if (!isCurrent()) return;
-			}
-
 			let nativeSuccess = false;
 			activeNativeSubRef.current = null;
 
@@ -2558,38 +2564,27 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				setSubtitleTrackEvents(null);
 				setCurrentSubtitleText(null);
 			} else if (stream && stream.isBurnIn) {
-				// the server burns these formats into the video, so the stream
-				// has to reload with the subtitle index in the negotiation
+				// the picture already carries it
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
 				setSubtitleTrackEvents(null);
 				setCurrentSubtitleText(null);
-				if (burnInSubtitleRef.current !== index) {
-					const burnedIn = burnInSubtitleRef.current;
-					try {
-						await reloadWithSubtitleIndex(index, sameItem);
-						if (sameItem()) burnInSubtitleRef.current = index;
-					} catch (err) {
-						await refused(err, burnedIn);
-						return;
-					}
-				}
 			} else if (stream && stream.isEmbeddedNative && stream.isImageBased && settings.enablePgsRendering) {
 				// Native PGS track selection failed, so draw the same track ourselves.
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
-				await startPgsRenderer(stream, isCurrent);
+				await startPgsRenderer(stream, isDrawn);
 				setCurrentSubtitleText(null);
 			} else if (stream && stream.isAss && supportsAssRenderer()) {
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
-				await startAssRenderer(stream, isCurrent);
+				await startAssRenderer(stream, isDrawn);
 			} else if (stream && (stream.isTextBased || stream.isEmbeddedNative)) {
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
 				try {
 					const data = await trackSubtitleFetch(playback.fetchSubtitleData(stream));
-					if (!isCurrent()) return;
+					if (!isDrawn()) return;
 					if (data && data.TrackEvents) {
 						setSubtitleTrackEvents(data.TrackEvents);
 					} else {
@@ -2600,7 +2595,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 						trackEvents: data?.TrackEvents?.length ?? 0
 					});
 				} catch (err) {
-					if (!isCurrent()) return;
+					if (!isDrawn()) return;
 					serverLogger.playbackError('Subtitle: fetching text track failed', {
 						stream: describeSubtitleStream(stream),
 						error: err?.message || String(err)
@@ -2610,12 +2605,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			} else if (stream && stream.isImageBased && settings.enablePgsRendering) {
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
-				await startPgsRenderer(stream, isCurrent);
+				await startPgsRenderer(stream, isDrawn);
 			} else {
 				avplaySetSilentSubtitle(true);
 				setSubtitleTrackEvents(null);
 			}
-			if (!isCurrent()) return;
+			if (!isDrawn()) return;
 			setCurrentSubtitleText(null);
 		}
 
@@ -2624,7 +2619,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (shouldClose) {
 			closeModal();
 		}
-	}, [item, subtitleStreams, selectedSubtitleIndex, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch, sameItemCheck]);
+	}, [item, subtitleStreams, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch, sameItemCheck]);
 
 	const handleSelectSubtitle = useCallback(async (e) => {
 		const index = parseInt(e.currentTarget.dataset.index, 10);

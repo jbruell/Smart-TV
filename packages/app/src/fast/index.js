@@ -536,6 +536,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			if (!repeated) taken = pressOver(nameOf(code)) ? code : null;
 			else if (taken === code && state.over.list && ['UP', 'DOWN'].includes(nameOf(code))) pressOver(nameOf(code));
 			if (taken !== code) return;
+			// The app does not see this key, but its screensaver has to wait.
+			overPlayer.active?.();
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			return;

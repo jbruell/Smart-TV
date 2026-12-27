@@ -1,5 +1,7 @@
 import {useEffect} from 'react';
-import {act, render} from '@testing-library/react';
+import {act, render, renderHook} from '@testing-library/react';
+
+import useInactivityTimer from '../hooks/useInactivityTimer';
 
 const mockSession = {
 	restoreSession: jest.fn(), loadGuide: jest.fn(), loadMovies: jest.fn(), loadBoxes: jest.fn(), loadDetails: jest.fn(), loadPerson: jest.fn(),
@@ -448,6 +450,64 @@ describe('over the player', () => {
 		expect(played()).toEqual(['c61']);
 		expect(player.play.mock.calls[0][1].map(({Id}) => Id)).toHaveLength(22);
 		expect(seen).toEqual([]);
+	});
+
+	test('the bouquet of the channel that plays is the one of the list, until a channel starts from another', async () => {
+		const title = () => $over('.fast-panel-title').textContent;
+		const lineupOf = (call) => player.play.mock.calls[call][1];
+		await beginLive({item: numbered[38]});
+		await press('LEFT CHDN OK');
+		expect(played()).toEqual(['c40']);
+		await press('LEFT');
+		expect(title()).toBe('B');
+		await press('CHUP');
+		expect(title()).not.toBe('B');
+		await press('RETURN LEFT');
+		expect(title()).toBe('B');
+		await press('RETURN 4 2');
+		expect(played()).toEqual(['c40', 'c41']);
+		expect(lineupOf(1)).toBe(lineupOf(0));
+		// The next channel did not start, so the player has its old lineup again.
+		await press('LEFT CHUP OK');
+		change({item: numbered[41], lineup: lineupOf(0)});
+		await press('LEFT');
+		expect(title()).toBe('B');
+	});
+
+	test('a channel without programme and bouquet starts by its number, also with zeros before it, among all channels', async () => {
+		const extra = {Id: 'x', Name: 'Extra', Type: 'TvChannel', ChannelNumber: '90'};
+		await beginLive({}, {}, {...guide, channels: [...numbered, extra]});
+		await press('0 9 0');
+		await settle(1600);
+		expect(played()).toEqual(['x']);
+		expect(player.play.mock.calls[0][1]).toHaveLength(numbered.length + 1);
+	});
+
+	test('the channel on the screen can be chosen again, since the player may be about to leave it', async () => {
+		await beginLive();
+		player.play.mockImplementation(() => {});
+		await press('LEFT DOWN OK LEFT OK');
+		expect(played()).toEqual(['c1', 'c0']);
+	});
+
+	test('keys in a list hold off the screensaver of a paused player, without a render in the app', async () => {
+		await beginLive({paused: true});
+		let renders = 0;
+		const {result, unmount: stopTimer} = renderHook(() => {
+			renders++;
+			return useInactivityTimer(90, true);
+		});
+		player.over.active = result.current.dismiss;
+		await press('LEFT');
+		for (let i = 0; i < 20; i++) {
+			await press(i % 2 ? 'UP' : 'DOWN');
+			await settle(10000);
+		}
+		expect(list()).toBe('channels');
+		expect(renders).toBe(1);
+		await settle(90000);
+		expect(result.current.isInactive).toBe(true);
+		stopTimer();
 	});
 
 	test('RED goes from the channel list to the Now list', async () => {

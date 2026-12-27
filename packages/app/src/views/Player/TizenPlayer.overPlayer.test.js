@@ -496,6 +496,14 @@ test('a reopen that ends after the channel changed leaves the new one alone', as
 	expect(mockPlayback.reportStart).toHaveBeenCalledTimes(started);
 });
 
+const playFor = async (seconds) => {
+	for (let i = 1; i <= seconds; i++) {
+		mockAv.ms = 100000 + i * 1000;
+		await act(async () => listener().oncurrentplaytime(mockAv.ms));
+		await settle(1000);
+	}
+	mockAv.ms = 100000;
+};
 const loaders = () => Array.from(document.querySelectorAll('[data-loading]')).map((el) => el.dataset.loading);
 
 test('a film that loads has one title screen, and buffering during play one plate', async () => {
@@ -506,6 +514,7 @@ test('a film that loads has one title screen, and buffering during play one plat
 	mockPlayback.getPlaybackInfo.mockResolvedValue(info);
 	await open();
 	expect(loaders()).toEqual([]);
+	await playFor(2);
 	await act(async () => listener().onbufferingstart());
 	await settle(100);
 	expect(loaders()).toEqual(['plate']);
@@ -523,15 +532,16 @@ test('a live channel that loads is left to the fast page, and has its own screen
 	expect(loaders()).toEqual(['title']);
 });
 
+const startsBuffering = () => mockVideo.avplayPrepare.mockImplementation(async () => {
+	listener().onbufferingstart();
+});
 const buffer = async (on) => {
 	await act(async () => listener()[on ? 'onbufferingstart' : 'onbufferingcomplete']());
 	await settle(100);
 };
 
 test.each([['film', movie, ['title']], ['live channel', channel, []]])('a %s that starts to buffer before its stream runs keeps the start screen', async (name, item, shown) => {
-	mockVideo.avplayPrepare.mockImplementation(async () => {
-		listener().onbufferingstart();
-	});
+	startsBuffering();
 	await open({item});
 	expect(loaders()).toEqual(shown);
 	expect(player.state().loading).toBe(true);
@@ -543,9 +553,7 @@ test.each([['film', movie, ['title']], ['live channel', channel, []]])('a %s tha
 });
 
 test('a first buffering that does not end gives way to the reconnect plate of the live recovery', async () => {
-	mockVideo.avplayPrepare.mockImplementation(async () => {
-		listener().onbufferingstart();
-	});
+	startsBuffering();
 	await open({item: channel});
 	for (let i = 0; i < 60 && !loaders().length; i++) await settle(1000);
 	expect(loaders()).toEqual(['plate']);
@@ -557,4 +565,41 @@ test('a film that fails shows its error without a loading sign', async () => {
 	await open();
 	expect(document.body.textContent).toContain('Playback Error');
 	expect(loaders()).toEqual([]);
+});
+
+test.each([['film', movie], ['live channel', channel]])('a %s whose position runs is not covered when no complete event came', async (name, item) => {
+	startsBuffering();
+	await open({item});
+	await playFor(3);
+	expect({loaders: loaders(), loading: player.state().loading}).toEqual({loaders: ['plate'], loading: false});
+});
+
+test('a stall of the film before does not cover the next one', async () => {
+	const view = await open();
+	await playFor(2);
+	await buffer(true);
+	view.rerender(<Player item={other} onBack={() => {}} overPlayer={overPlayer} />);
+	await settle(4000);
+	expect(loaders()).toEqual([]);
+});
+
+test('a buffering right after the load, before any position, still belongs to the start', async () => {
+	await open();
+	await buffer(true);
+	expect(loaders()).toEqual(['title']);
+	await buffer(false);
+	await buffer(true);
+	expect(loaders()).toEqual(['plate']);
+});
+
+test('a failed channel that is tried again has its start again', async () => {
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+	mockPlayback.getPlaybackInfo.mockRejectedValueOnce(new Error('no'));
+	await open({item: channel});
+	expect(document.body.textContent).toContain('Failed to play One');
+	expect(loaders()).toEqual([]);
+	startsBuffering();
+	await act(async () => player.pause());
+	await settle(4000);
+	expect({loading: player.state().loading, loaders: loaders()}).toEqual({loading: true, loaders: []});
 });

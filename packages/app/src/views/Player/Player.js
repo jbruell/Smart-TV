@@ -12,6 +12,16 @@ const PlatformPlayer = lazy(() =>
 		: import('./WebOSPlayer')
 );
 
+// The platform player draws from here on, also without the fast page, which else takes the start screen down.
+const EndStartScreen = ({launch}) => {
+	useEffect(() => {
+		if (!launch?.screen) return;
+		launch.screen.remove();
+		launch.screen = null;
+	}, [launch]);
+	return null;
+};
+
 const WAITING_STYLE = {position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#000'};
 
 // Blocked ratings are refused here rather than in each player, since every way of starting
@@ -67,6 +77,7 @@ const Player = ({item, videoQueue, audioPlaylist, ...rest}) => {
 	return (
 		<Suspense fallback={waiting}>
 			<PlatformPlayer {...shownRef.current} />
+			<EndStartScreen launch={shownRef.current.launch} />
 		</Suspense>
 	);
 };

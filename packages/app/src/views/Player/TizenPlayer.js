@@ -224,6 +224,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 
 	const [isLoading, setIsLoading] = useState(true);
 	const [isBuffering, setIsBuffering] = useState(false);
+	// From a load until its first buffering is over or the picture moves.
+	const [isStarting, setIsStarting] = useState(true);
+	const startMsRef = useRef(null);
 	const [error, setError] = useState(null);
 	const [title, setTitle] = useState('');
 	const [subtitle, setSubtitle] = useState('');
@@ -547,6 +550,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// ==============================
 	// AVPlay Time Update Polling
 	// ==============================
+	// PLAYING comes before the picture, so only a position that moved ends the start.
+	const noteStartPosition = useCallback((ms) => {
+		if (startMsRef.current == null) startMsRef.current = ms;
+		else if (ms > startMsRef.current) setIsStarting(false);
+	}, []);
+
 	// This ref is reassigned every render so the interval always has fresh React state.
 	timeUpdateLogicRef.current = () => {
 		if (!avplayReadyRef.current) return;
@@ -556,6 +565,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		const ms = avplayGetCurrentTime();
 		const time = ms / 1000;
 		const ticks = Math.floor(ms * 10000);
+		if (state === 'PLAYING') noteStartPosition(ms);
 
 		// Nothing on screen reads the time while the episode panel is up, and each update redraws the
 		// whole player, which is what makes that panel drag. The first tick after it closes catches up.
@@ -884,6 +894,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 					bufferingSince = 0;
 				}
 				setIsBuffering(false);
+				setIsStarting(false);
 				liveRecoveryRef.current?.update({buffering: false});
 				latchResolve();
 				runDeferredResumeSeek();
@@ -910,6 +921,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			oncurrentplaytime: (position) => {
 				if (pausedErrorRef.current) pausedErrorRef.current = null;
 				sourcePlayedRef.current = true;
+				noteStartPosition(position);
 				reconnectRef.current?.playing();
 				liveRecoveryRef.current?.update({playing: true, position});
 				const now = Date.now();
@@ -980,6 +992,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		playbackMovingRef.current = false;
 		playIssuedAtRef.current = Date.now();
 		lastPolledMsRef.current = null;
+		startMsRef.current = null;
 		pendingSegmentSeekRef.current = null;
 		if (groupHoldRef.current) {
 			// Held for the group: the server answers a paused Ready with a seek
@@ -1016,7 +1029,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			reassertNativeSubtitle();
 			applyPendingTracksRef.current?.();
 		}, 4000);
-	}, [readyGate, isLiveTV, applyDisplayWindow, handleSubtitleChange, reassertNativeSubtitle, settings.videoStartDelay]);
+	}, [readyGate, isLiveTV, applyDisplayWindow, handleSubtitleChange, reassertNativeSubtitle, settings.videoStartDelay, noteStartPosition]);
 
 	/**
 	 * Start AVPlay playback for a given URL.
@@ -1546,6 +1559,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			loadedItemRef.current = item;
 			switchQueueRef.current = newSwitchQueue();
 			setIsLoading(true);
+			setIsStarting(true);
+			setIsBuffering(false);
 			setNextEpisode(null);
 			setIsSeeking(false);
 			setSelectedAudioIndex(null);
@@ -3701,11 +3716,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const episodesFailed = browsedId === item.Id && browsed.failed;
 	// The render with a new item still holds what belongs to the one before.
 	const loading = isLoading || loadedItemRef.current !== item;
-	// The first buffering of an item is still its start, also when the stream already runs.
-	const startedRef = useRef(null);
-	const settled = !isBuffering || error || reconnecting || reconnectingLabel;
-	if (!loading && settled) startedRef.current = item.Id;
-	const firstBuffer = !loading && !settled && !isAudioMode && startedRef.current !== item.Id;
+	// A buffering before the picture is part of the start, also when the stream already runs.
+	const firstBuffer = !loading && isStarting && isBuffering && !error && !reconnecting && !reconnectingLabel && !isAudioMode;
 	const starting = loading || firstBuffer;
 	const overRef = useRef(null);
 	overRef.current = {

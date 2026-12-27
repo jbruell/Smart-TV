@@ -572,7 +572,7 @@ export const createOver = () => {
 		near.forEach((entry) => entry.event && updateTile(drawn[entry.id], entry, state.now));
 		const focus = entries.find((entry) => entry.event && entry.row === at);
 		setShift(list, 0, focus ? -Math.max(0, Math.min(focus.y + focus.h - 600, height - (OVER.view - 20))) : 0);
-		setText(empty, rows.length ? '' : 'No other live sport now');
+		setText(empty, rows.length ? '' : 'Nothing else you follow is on now');
 		const event = focus?.event;
 		const [color, ink] = COLORS[event?.sport] || NEUTRAL;
 		setFocus(focus ? drawn[focus.id].el : null, focus?.late ? ink : '');
@@ -937,7 +937,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		setFocus(event ? tiles[focus.id].el : chooseTile, focus.late ? ink : '');
 		const sports = viewsOf(state).names.length > 1;
 		return {
-			blank: all.length ? '' : `No live sport in the guide${state.channels.length ? '' : '. The server sent no channels. Trying again.'}`,
+			blank: all.length ? '' : state.channels.length ? 'Nothing you follow is in the guide' : 'The server sent no channels. Trying again.',
 			hints: [
 				['OK', !event ? 'Open' : event.start <= state.now ? 'Watch' : 'Show in the guide'],
 				sports && [CHANNEL_KEYS, 'Sport'],

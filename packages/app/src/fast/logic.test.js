@@ -108,14 +108,23 @@ const EVENTS = {
 	e4: [event('Ski: Slalom', -5, 60, {ChannelName: 'Eurosport 2'})],
 	e5: [event('Live NFL: G @ H', -5, 100), event('Live NHL: I @ J', 30 * 60, 31 * 60)]
 };
-const withEvents = (extra) => createState({now: NOW, channels: EVENT_CHANNELS, programs: EVENTS, ...extra});
+const FOLLOW_MORE = [...FOLLOW, ...['Handball', 'Tennis', 'Basketball', 'Ice hockey'].map((sp) => ({v: sp, sp, k: 'sport', p: 1}))];
+const withEvents = (extra) => createState({now: NOW, channels: EVENT_CHANNELS, programs: EVENTS, follow: FOLLOW_MORE, ...extra});
 const titles = (events) => events.map((entry) => entry.title);
 const tileOf = (state) => (boardOf(state).tiles[eventFocus(state)] || boardOf(state).choose).event.title;
 
 describe('now', () => {
-	test('followed events come first, then followed replays or live, then the other live sport', () => {
+	test('sport that is not followed is not shown', () => {
 		const {on, later} = findEvents(EVENT_CHANNELS, EVENTS, FOLLOW, NOW);
-		expect(titles(on)).toEqual(['Crystal Palace – FC Arsenal', 'G – H', 'Snooker Open', 'A – B']);
+		expect(titles(on)).toEqual(['Crystal Palace – FC Arsenal', 'G – H', 'Snooker Open']);
+		expect(later).toEqual([]);
+		expect(viewsOf(withEvents({follow: FOLLOW})).names).toEqual(['All sports', 'Football', 'American football', 'Snooker']);
+		expect(boardOf(withEvents({follow: []})).tiles).toEqual([]);
+	});
+
+	test('live events come first by level, then the replays', () => {
+		const {on, later} = findEvents(EVENT_CHANNELS, EVENTS, FOLLOW_MORE, NOW);
+		expect(titles(on)).toEqual(['Crystal Palace – FC Arsenal', 'G – H', 'A – B', 'Snooker Open']);
 		expect(on[0]).toMatchObject({count: 2, channel: EVENT_CHANNELS[2]});
 		expect(titles(later)).toEqual(['E – F', 'C – D']);
 	});
@@ -141,9 +150,9 @@ describe('now', () => {
 		press(state, 'DOWN');
 		expect(tileOf(state)).toBe('G – H');
 		press(state, 'DOWN');
-		expect(tileOf(state)).toBe('A – B');
-		press(state, 'RIGHT');
 		expect(tileOf(state)).toBe('Snooker Open');
+		press(state, 'RIGHT');
+		expect(tileOf(state)).toBe('A – B');
 		press(state, 'RIGHT');
 		expect(state.pick.id).toBe('sports');
 		press(state, 'UP');
@@ -158,7 +167,7 @@ describe('now', () => {
 
 	test('CH walks the sports of the board, and a sport that ends gives All sports', () => {
 		const state = withEvents();
-		expect(viewsOf(state).names).toEqual(['All sports', 'Football', 'American football', 'Snooker', 'Handball', 'Tennis', 'Basketball']);
+		expect(viewsOf(state).names).toEqual(['All sports', 'Football', 'American football', 'Handball', 'Snooker', 'Tennis', 'Basketball']);
 		press(state, 'CHUP');
 		expect(viewsOf(state).index).toBe(6);
 		expect(titles(boardOf(state).tiles.map((tile) => tile.event))).toEqual(['C – D']);

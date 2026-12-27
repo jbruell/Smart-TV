@@ -202,13 +202,12 @@ const collectEvents = (channels, programs, now) => {
 };
 
 const rankEvents = (events, follow, now) => {
-	const ranked = events.map((event, order) => {
-		const by = followOf(follow, event);
-		return {event, order, by, group: by ? Number(!event.live) : 2};
-	});
+	const ranked = events
+		.map((event, order) => ({event, order, by: followOf(follow, event)}))
+		.filter(({by}) => by);
 	const on = ranked
-		.filter(({event, by}) => event.start <= now && (by || event.live))
-		.sort((a, b) => a.group - b.group || (a.by && b.by ? b.by.score - a.by.score || a.by.index - b.by.index : 0) || a.order - b.order)
+		.filter(({event}) => event.start <= now)
+		.sort((a, b) => b.event.live - a.event.live || b.by.score - a.by.score || a.by.index - b.by.index || a.order - b.order)
 		.map(({event}) => event);
 	const coming = ranked
 		.filter(({event}) => event.start > now && event.live)

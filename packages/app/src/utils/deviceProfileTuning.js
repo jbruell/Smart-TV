@@ -194,12 +194,20 @@ export const startLiveHlsSooner = (profile) => {
 	return {...profile, TranscodingProfiles: entries.map((entry) => (isVideoHls(entry) ? {...entry, MinSegments: '1'} : entry))};
 };
 
-// Broadcast H.264 is mostly interlaced, and the TV deinterlaces it itself, so live TV doesn't have
-// the server encode every such channel again.
-export const allowInterlacedLive = (profile) => {
-	const entries = profile?.CodecProfiles;
-	if (!Array.isArray(entries)) return profile;
-	return {...profile, CodecProfiles: entries.map((entry) => (Array.isArray(entry.Conditions)
-		? {...entry, Conditions: entry.Conditions.filter((condition) => condition.Property !== 'IsInterlaced')}
-		: entry))};
+// The TV plays the usual broadcast formats itself: interlaced and anamorphic H.264 and MP2 sound. Without
+// this, the server converts such a channel, which costs seconds at the start and stops the picture later.
+const BROADCAST_LIMITS = ['IsInterlaced', 'IsAnamorphic'];
+export const playBroadcastDirectly = (profile) => {
+	if (!profile) return profile;
+	const {CodecProfiles, DirectPlayProfiles} = profile;
+	return {
+		...profile,
+		...(Array.isArray(CodecProfiles) && {CodecProfiles: CodecProfiles.map((entry) => (Array.isArray(entry.Conditions)
+			? {...entry, Conditions: entry.Conditions.filter((condition) => !BROADCAST_LIMITS.includes(condition.Property))}
+			: entry))}),
+		...(Array.isArray(DirectPlayProfiles) && {DirectPlayProfiles: DirectPlayProfiles.map((entry) => (
+			entry.Type === 'Video' && entry.AudioCodec && String(entry.Container).split(',').includes('ts')
+				? {...entry, AudioCodec: `${entry.AudioCodec},mp2`}
+				: entry))})
+	};
 };

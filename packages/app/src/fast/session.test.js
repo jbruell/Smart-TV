@@ -152,6 +152,24 @@ describe('loading', () => {
 			expect(answer).toMatchObject({anime: null, next: []});
 		});
 
+	test('slow next episodes come after the shows', async () => {
+		let answerNext;
+		mockApi.getItems.mockResolvedValue({Items: [{Id: 's1', Type: 'Series'}]});
+		mockApi.getLibraries.mockResolvedValue({Items: [library('Series')]});
+		mockApi.getResumeItems.mockResolvedValue({Items: []});
+		mockApi.getNextUp.mockReturnValue(new Promise((resolve) => {
+			answerNext = resolve;
+		}));
+		const onLate = jest.fn();
+		const answer = await loadShows(onLate);
+		expect(idsOf(answer.shows)).toEqual(['s1']);
+		expect('next' in answer).toBe(false);
+		expect(onLate).not.toHaveBeenCalled();
+		answerNext({Items: [episode('e5', 's1', 3, 5)]});
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(onLate.mock.calls).toMatchObject([[{next: [{id: 'e5', showId: 's1'}]}]]);
+	});
+
 	test('a show has its episodes with a file in order, the specials last', async () => {
 		mockApi.getItemForDetail.mockResolvedValue({Id: 's1', People: []});
 		mockApi.getEpisodes.mockResolvedValue({Items: [

@@ -841,6 +841,10 @@ describe('search', () => {
 		expect(titlesFor('2 6 3 5 3 8')).toEqual(['t2']);
 		expect(titlesFor('8 2 3 5 4 3 3')).toEqual(['t3']);
 		expect(titlesFor('7 8 7 2 7 7 3 7')).toEqual(['t4']);
+		const names = searching('5 2 3 7 5 3', {actors: [{id: 'p1', name: 'Lærke Bo', count: 1}, {id: 'p2', name: 'Søren Đo', count: 1}]});
+		expect(found(names)).toEqual([['People', 'p1']]);
+		press(names, '1 1 1 1 1 1 7 6 7 3 6 3 6');
+		expect(found(names)).toEqual([['People', 'p2']]);
 	});
 
 	test('the rows hold titles, people and programmes, the first word before later ones', () => {

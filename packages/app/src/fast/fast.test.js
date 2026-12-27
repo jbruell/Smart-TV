@@ -1045,6 +1045,122 @@ describe('TV Shows', () => {
 		expect(card('e3').querySelector('.fast-bar i').style.width).toBe('50%');
 	});
 
+	test('marks and messages stay when an older answer of the server comes after them', async () => {
+		const shows = later();
+		const title = later();
+		await begin();
+		await press('0 0');
+		await settle(50);
+		mockSession.loadShows.mockReturnValue(shows.promise);
+		mockSession.loadShow.mockReturnValue(title.promise);
+		await leaveApp();
+		await press('BLUE OK RIGHT RIGHT OK');
+		userData([{ItemId: 'e3', Played: true}, {ItemId: 's0', UnplayedItemCount: 1}]);
+		title.resolve(showWith(rawEpisodes, 'e2', {raw: {UserData: {IsFavorite: false, UnplayedItemCount: 3}}}));
+		await settle(20);
+		shows.resolve(libraries());
+		await settle(2000);
+		expect(focused().textContent).toBe('Remove favourite');
+		expect($('.fast-facts').textContent).toMatch(/^1 new episode /);
+		await press('DOWN DOWN');
+		expect(card('e3').dataset.played).toBe('true');
+	});
+
+	test('an older answer does not bring the next episode of a watched show back', async () => {
+		const shows = later();
+		await begin();
+		await press('0 0');
+		await settle(50);
+		mockSession.loadShows.mockReturnValue(shows.promise);
+		await leaveApp();
+		await press('BLUE OK RIGHT OK');
+		shows.resolve(libraries());
+		await settle(2000);
+		expect(focused().textContent).toBe('Mark as not watched');
+		await press('RETURN');
+		expect(rowTitles()).not.toContain('Next episode');
+	});
+
+	test('a favourite movie stays one when its details come later', async () => {
+		const title = later();
+		mockSession.loadDetails.mockReturnValue(title.promise);
+		await begin();
+		await toTitle();
+		await press('RIGHT RIGHT OK');
+		title.resolve({cast: [], similar: [], raw: {UserData: {IsFavorite: false}}});
+		await settle(20);
+		expect(focused().textContent).toBe('Remove favourite');
+	});
+
+	test('a title answer newer than the list keeps its user data', async () => {
+		const shows = later();
+		await begin();
+		await press('0 0');
+		await settle(50);
+		mockSession.loadShows.mockReturnValue(shows.promise);
+		await leaveApp();
+		mockSession.loadShow.mockResolvedValue(showWith(rawEpisodes, 'e2', {raw: {UserData: {UnplayedItemCount: 2}}}));
+		await press('BLUE OK');
+		shows.resolve(libraries());
+		await settle(2000);
+		expect($('.fast-facts').textContent).toMatch(/^2 new episodes/);
+	});
+
+	test('a show is read again each time its page opens, with the known episodes until then', async () => {
+		await begin();
+		await press('BLUE OK RETURN');
+		const again = later();
+		mockSession.loadShow.mockReturnValue(again.promise);
+		await press('OK');
+		expect(focused().textContent).toBe('Continue season 1, episode 2');
+		again.resolve(showWith([rawEpisodes[0], rawEpisode('e2', 1, 2, {UserData: {Played: true}}), rawEpisodes[2]], 'e3'));
+		await settle(20);
+		expect(focused().textContent).toBe('Play season 1, episode 3');
+	});
+
+	test('the focus follows the show in Next episode, and a watched episode leaves the row', async () => {
+		const other = parseEpisode(rawEpisode('x1', 1, 1, {SeriesId: 's1'}));
+		mockSession.loadShows.mockResolvedValue(libraries({next: [other, parseEpisode(rawEpisodes[1])]}));
+		await begin();
+		await press('BLUE RIGHT OK OK');
+		await settle(50);
+		mockSession.loadShows.mockResolvedValue(libraries({next: [parseEpisode(rawEpisodes[2]), other]}));
+		await leaveApp();
+		await settle(2000);
+		await press('RETURN');
+		expect(focused().dataset.card).toBe('e3');
+		userData([{ItemId: 'e3', Played: true}]);
+		await settle(20);
+		expect(card('e3')).toBeNull();
+		expect(focused().dataset.card).toBe('x1');
+	});
+
+	test('late next episodes are added, but not over those of a newer answer', async () => {
+		const lates = [];
+		mockSession.loadShows.mockImplementation((onLate) => {
+			lates.push(onLate);
+			return Promise.resolve({shows: libraries().shows, anime: null});
+		});
+		await begin();
+		await press('BLUE');
+		expect(rowTitles()).not.toContain('Next episode');
+		lates[0]({next: [parseEpisode(rawEpisodes[1])]});
+		await settle(2000);
+		expect(card('e2')).not.toBeNull();
+		await press('BLUE 0 0');
+		await settle(50);
+		await leaveApp();
+		await settle(2000);
+		expect(lates).toHaveLength(2);
+		lates[1]({next: [parseEpisode(rawEpisodes[2])]});
+		await settle(2000);
+		lates[0]({next: [parseEpisode(rawEpisodes[1])]});
+		await settle(2000);
+		await press('BLUE');
+		expect(card('e3')).not.toBeNull();
+		expect(card('e2')).toBeNull();
+	});
+
 	test('a long season has few cards in the page, and each one gets the focus once', async () => {
 		mockSession.loadShow.mockResolvedValue(showWith(Array.from({length: 64}, (_, i) => rawEpisode(`x${i + 1}`, 1, i + 1))));
 		await begin();
@@ -1214,6 +1330,21 @@ describe('Search', () => {
 		expect(launches()).toEqual([{type: 'channel', channel: channels[0], lineup: channels.filter((channel) => channel.Id !== 'c39')}]);
 		await leaveApp();
 		expect(focused().dataset.card).toBe('c0-News');
+	});
+
+	test('a person page says that its titles are not loaded, also after an error', async () => {
+		const titles = later();
+		mockSession.loadPerson.mockReturnValue(titles.promise);
+		await begin();
+		await press('0');
+		await settle(2000);
+		await press('2 5 2 7 DOWN OK');
+		expect(pageName()).toBe('person');
+		expect(emptyText()).toBe('The titles are not loaded yet');
+		titles.reject(new Error('no'));
+		await settle(20);
+		expect(message()).toBe('The titles did not load');
+		expect(emptyText()).toBe('The titles are not loaded yet');
 	});
 
 	test('a title page opened from it belongs to Search, and RETURN asks before it closes', async () => {

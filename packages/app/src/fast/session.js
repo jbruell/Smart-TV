@@ -105,6 +105,7 @@ export const loadMovies = () => loadTitles({IncludeItemTypes: 'Movie'});
 export const loadPerson = (id) => loadTitles({IncludeItemTypes: 'Movie,Series', PersonIds: id, SortBy: 'PremiereDate', SortOrder: 'Descending'});
 
 const RESUME_LIMIT = 50;
+const NEXT_WAIT_MS = 500;
 const loadNext = async () => {
 	try {
 		const answers = await Promise.all([api.getResumeItems(RESUME_LIMIT), api.getNextUp()]);
@@ -116,18 +117,22 @@ const loadNext = async () => {
 	}
 };
 
-export const loadShows = async () => {
+// Slow next episodes do not hold back the shows, `onLate` gets them afterwards.
+export const loadShows = async (onLate) => {
+	const loadingNext = loadNext();
 	const libraries = ((await api.getLibraries())?.Items || []).filter((library) => library.CollectionType === 'tvshows');
 	const isAnime = (library) => /anime/i.test(library.Name);
 	const split = libraries.some(isAnime) && !libraries.every(isAnime);
 	const showsIn = async (list) =>
 		[].concat(...await Promise.all(list.map((library) => loadTitles({IncludeItemTypes: 'Series', ParentId: library.Id}))));
-	const [shows, anime, next] = await Promise.all([
+	const [shows, anime] = await Promise.all([
 		showsIn(split ? libraries.filter((library) => !isAnime(library)) : libraries),
-		split ? showsIn(libraries.filter(isAnime)) : null,
-		loadNext()
+		split ? showsIn(libraries.filter(isAnime)) : null
 	]);
-	return {shows, anime, next};
+	const next = await Promise.race([loadingNext, new Promise((resolve) => setTimeout(resolve, NEXT_WAIT_MS))]);
+	if (next) return {shows, anime, next};
+	loadingNext.then((late) => onLate?.({next: late}));
+	return {shows, anime};
 };
 
 const TITLES_PER_CALL = 50;

@@ -882,6 +882,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		let blank = '';
 		if (!below && !state[list]) blank = missingText(state, list);
 		else if (sorted && rows.length === 1 && titlesOf(state).length) blank = 'Nothing matches these filters';
+		else if (current.type === 'person' && !state.people[current.id]) blank = 'The titles are not loaded yet';
 		else if (rows.length === (sorted ? 1 : 0)) blank = 'Nothing here yet';
 		return {
 			blank,

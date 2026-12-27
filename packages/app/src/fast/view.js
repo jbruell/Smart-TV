@@ -780,7 +780,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			y += HEIGHT[entry.kind] + (entry.title ? HEADING : 0);
 			return at;
 		});
-		const reach = current.type === 'genres' ? 3 : 2;
+		const reach = ['genres', 'search'].includes(current.type) ? 3 : 2;
 		const near = (i) => Math.abs(i - focus.row) <= reach && i < rows.length;
 		Object.keys(shelfRows).forEach((i) => {
 			if (near(Number(i))) return;

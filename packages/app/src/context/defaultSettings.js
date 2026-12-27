@@ -267,6 +267,8 @@ export const defaultSettings = {
 	fastStart: true,
 	// 'one' shows a collection as one poster in the fast library, 'each' every title.
 	fastCollections: 'one',
+	// Says in the fast pages that a must-see event has started.
+	fastNotice: true,
 	updateNotificationsEnabled: true,
 	navbarPosition: 'top',
 	// A value this app doesn't know draws classic.

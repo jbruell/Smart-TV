@@ -1,4 +1,4 @@
-import {getFromStorage, initStorage} from '../services/storage';
+import {getFromStorage, initStorage, saveToStorage} from '../services/storage';
 import * as multiServerManager from '../services/multiServerManager';
 import {api, initDeviceId, setAuth, setServer, setServerType} from '../services/jellyfinApi';
 import {getBlockedRatings, loadParentalControls, parentalScopeKey, setParentalScope} from '../services/parentalControls';
@@ -22,13 +22,31 @@ const savedAccount = async (settings, behavior) => {
 	return multiServerManager.getActiveServer();
 };
 
+let hadSettings = false;
+let saving = Promise.resolve();
+export const saveSettings = (changes) => {
+	const save = async () => {
+		const stored = await getFromStorage('settings');
+		// The TV answers a failed read with null or the raw text.
+		if (stored ? typeof stored !== 'object' : hadSettings) throw new Error('The settings could not be read');
+		const fastUnsynced = [...(stored?.fastUnsynced || []), ...Object.keys(changes)].filter((name, i, all) => all.indexOf(name) === i);
+		const settings = {...stored, ...changes, fastUnsynced};
+		if (await saveToStorage('settings', settings) === false) throw new Error('The settings could not be saved');
+		return settings;
+	};
+	saving = saving.then(save, save);
+	return saving;
+};
+
 // 'ok': signed in, the fast pages may show. 'login': the full app has to sign in first. 'app': this setup or
 // profile stays with the full app. With `retry` the full app has just signed in, so a refusal is final, and
 // 'offline' says that the server gave no answer.
 export const restoreSession = async ({retry = false} = {}) => {
 	await initStorage();
 	await initDeviceId();
-	const settings = await getFromStorage('settings') || {};
+	const stored = await getFromStorage('settings');
+	hadSettings = Boolean(stored);
+	const settings = stored || {};
 	const result = (status, profile = null) => ({status, user: profile, settings});
 	const failed = result(retry ? 'app' : 'login');
 	if (settings.fastStart === false || isKidsMode(settings)) return result('app');

@@ -1,8 +1,8 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
-	GRIDS, LETTERS, LIBRARIES, PAGES, WINDOW_MS, baseOf, boardOf, cellsOf, clock, columnOf, dayName, eventFocus, filterOf, focusOf, hasAnime,
-	jumpIndex, jumps, minutesLeft, movieById, noGuide, openSeason, placeOf, programAt, rowsOf, sectionOf, selectedCell, selectedChannel,
-	titlesOf, top, viewsOf, windowFrom
+	GRIDS, LETTERS, LIBRARIES, LINE_PAGES, PAGES, WINDOW_MS, baseOf, boardOf, cellsOf, clock, columnOf, countOf, dayName, eventFocus, filterOf,
+	focusOf, hasAnime, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, placeOf, programAt, rowsOf, sectionOf,
+	selectedCell, selectedChannel, startLabel, titlesOf, top, viewsOf, windowFrom
 } from './logic';
 import football from './img/football.jpg';
 import darts from './img/darts.jpg';
@@ -17,6 +17,9 @@ const MIN = 60000;
 const LOGOS_KEPT = 40;
 
 const PICTURES = {Football: football, Darts: darts, Snooker: snooker, Handball: handball};
+// Where the round picture of a sport sits in its large one.
+const THUMBS = {Football: '100% 39% / 361%', Darts: '100% 54% / 278%', Snooker: '92% 26% / 458%', Handball: '99% 57% / 361%'};
+const LETTER = {'American football': 'NFL', Basketball: 'NBA', 'Ice hockey': 'NHL'};
 // The tint behind the text, and the ink on the light plate.
 const COLORS = {
 	Football: ['12,34,10', '#1c5a22'], Darts: ['52,8,14', '#8c1522'], Snooker: ['2,34,32', '#075a54'],
@@ -27,20 +30,21 @@ const COLORS = {
 const NEUTRAL = ['26,26,30', '#26262b'];
 const MOVIE_INK = '#1d1d21';
 const PAGE_CAPS = [['RED'], ['GREEN'], ['YELLOW'], ['BLUE'], ['BLUE', 'BLUE'], ['0'], ['0', '0']];
-const SECTIONS = {now: 'Now', live: 'Live TV', search: 'Search'};
+const SECTIONS = {now: 'Now', live: 'Live TV', search: 'Search', settings: 'Settings'};
 const MAX_VIEWS = 8;
 const CHANNEL_KEYS = 'CH ▲▼';
 
 const SCRIMS = {
 	plain: (c) => `linear-gradient(120deg,rgb(${c}),#141417)`,
 	shelf: (c) => `linear-gradient(90deg,rgba(${c},.93) 0,rgba(${c},.84) 40%,rgba(${c},.12) 74%,rgba(${c},0) 100%),linear-gradient(rgba(${c},0) 30%,rgba(${c},.84) 74%)`,
+	list: (c) => `linear-gradient(90deg,rgba(${c},.94) 0,rgba(${c},.88) 42%,rgba(${c},.5) 64%,rgba(${c},.05) 86%)`,
 	guide: (c) => `linear-gradient(90deg,rgba(${c},.96) 0,rgba(${c},.86) 60%,rgba(${c},.45) 100%),linear-gradient(rgba(${c},0) 14%,rgba(${c},.86) 42%)`
 };
 
 // Fixed sizes, so a position is a calculation and never a measurement.
-const HEIGHT = {poster: 342, cast: 244, action: 124, filter: 112, genre: 242, episode: 318, season: 112, programme: 132, key: 0};
-const STEP = {poster: 240, cast: 200, episode: 400, season: 330, programme: 470};
-const KEEP = {poster: 4, cast: 9, episode: 2, season: 3, programme: 2};
+const HEIGHT = {poster: 342, cast: 244, action: 124, filter: 112, genre: 242, episode: 318, season: 112, programme: 132, follow: 132, key: 0};
+const STEP = {poster: 240, cast: 200, episode: 400, season: 330, programme: 470, follow: 470};
+const KEEP = {poster: 4, cast: 9, episode: 2, season: 3, programme: 2, follow: 2};
 const EPISODES_DRAWN = 12;
 const EPISODES_TURNED = 4;
 const PER_LINE = 6;
@@ -53,10 +57,10 @@ const PX_PER_MIN = 6.4;
 const BOARD_BOTTOM = 950;
 const BOARD_HEIGHT = 962;
 const BOARD_MARGIN = 200;
-const CHOICE_ROW = 80;
-const CHOICE_FOCUS = 104;
-const CHOICE_TOP = 44;
+const LINE = {row: 80, pictured: 100, focus: 104, detail: 158, heading: 76, gap: 24, top: 44};
+const LINES_NEAR = 12;
 const CHOICE_VIEW = 796;
+const LIST_VIEW = 784;
 
 const create = (parent, className, tag = 'div') => {
 	const el = document.createElement(tag);
@@ -123,7 +127,6 @@ const boxFacts = (box, state) => {
 	const inside = box.items.map((item) => movieById(state, item.id || item)).filter(Boolean);
 	return [`${inside.length} titles`, `${inside.filter((movie) => !movie.played).length} not watched`];
 };
-const countOf = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 const movieFacts = (movie, seasons) => [
 	movie.year && String(movie.year),
 	movie.series ? seasons && countOf(seasons, 'season', 'seasons') : movie.min && duration(movie.min),
@@ -159,13 +162,6 @@ const heroOf = (state, page, row, column) => {
 };
 
 const lengthOf = (min) => (min > 59 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${String(min % 60).padStart(2, '0')} min` : ''}` : `${min} min`);
-const startLabel = (start, now) => {
-	const day = new Date(now);
-	const at = (days, hours) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + days, hours).getTime();
-	if (start < at(1, 0)) return clock(start);
-	if (start < at(1, 6)) return `tonight ${clock(start)}`;
-	return `${dayName(start, now).toLowerCase()} ${clock(start)}`;
-};
 const namesOf = (event) => (event.teams.length ? event.teams : [event.title]);
 const leagueOf = (event) => (event.league && !event.title.includes(event.league) ? event.league : '');
 const channelsOf = (event) => (event.count > 1 ? `${event.channel.Name} and ${event.count - 1} more` : event.channel.Name);
@@ -192,6 +188,69 @@ const appendSeen = (card, parent) => {
 };
 const appendProgress = (parent, pos) => {
 	if (pos) create(create(parent, 'fast-bar', 'span'), '', 'i').style.width = `${pos}%`;
+};
+
+const appendThumb = (parent, sport) => {
+	const el = create(parent, sport ? 'fast-thumb' : 'fast-thumb fast-plus', 'span');
+	const picture = PICTURES[sport];
+	if (sport) el.style.background = picture ? `url(${picture}) ${THUMBS[sport]}` : (COLORS[sport] || NEUTRAL)[1];
+	if (!picture) setText(el, sport ? LETTER[sport] || sport.charAt(0) : '+');
+};
+
+const buildLine = ({name, detail, value, checked, pictured, sport, hook, key}) => {
+	const el = create(null, ['fast-choice', pictured && 'fast-pictured', detail && 'fast-tall'].filter(Boolean).join(' '));
+	el.setAttribute(`data-${hook}`, key);
+	setFlag(el, 'data-checked', checked);
+	if (pictured) appendThumb(el, sport);
+	const text = create(el, 'fast-choice-text');
+	setText(create(text, '', 'span'), name);
+	if (detail) setText(create(text, '', 'small'), detail);
+	if (checked) setText(create(el, '', 'b'), '✓');
+	if (value) setText(create(el, detail ? 'fast-choice-value fast-yields' : 'fast-choice-value', 'small'), value);
+	return el;
+};
+// Lines below each other, of which only the ones near the focus are in the page. A focused line is higher.
+const createLines = (parent, view) => {
+	const list = create(parent);
+	const drawn = {};
+	const remove = (i) => {
+		drawn[i].els.forEach((el) => list.removeChild(el));
+		delete drawn[i];
+	};
+	return (rows, at) => {
+		const near = (i) => Math.abs(i - at) < LINES_NEAR && i < rows.length;
+		Object.keys(drawn).forEach((i) => {
+			if (!near(Number(i)) || drawn[i].row !== rows[i]) remove(i);
+		});
+		let y = 0;
+		let focusTop = 0;
+		rows.forEach((row, i) => {
+			const [item] = row.items;
+			const heading = row.title.trim();
+			const start = y;
+			if (heading) y += LINE.heading;
+			else if (row.title) y += LINE.gap;
+			else if (!i) y += LINE.top;
+			if (near(i)) {
+				if (!drawn[i]) {
+					drawn[i] = {row, els: [buildLine(item)]};
+					if (heading) {
+						drawn[i].els.push(create(null, 'fast-choice-heading'));
+						setText(drawn[i].els[1], heading);
+					}
+					drawn[i].els.forEach((el) => list.appendChild(el));
+				}
+				setShift(drawn[i].els[0], 0, y);
+				if (heading) setShift(drawn[i].els[1], 0, start);
+			}
+			if (i === at) {
+				focusTop = y;
+				y += item.detail ? LINE.detail : LINE.focus;
+			} else y += item.pictured ? LINE.pictured : LINE.row;
+		});
+		setShift(list, 0, -Math.round(Math.min(Math.max(0, focusTop - (view - LINE.focus) * 0.42), Math.max(0, y - view + 110))));
+		return drawn[at]?.els[0];
+	};
 };
 
 const CARDS = {
@@ -222,6 +281,12 @@ const CARDS = {
 		const text = create(el);
 		setText(create(text, '', 'b'), item.title);
 		setText(create(text, '', 'small'), joined([item.when, item.channel.Name]));
+	},
+	follow: (el, item) => {
+		appendThumb(el, item.entry.sp);
+		const text = create(el);
+		setText(create(text, '', 'b'), item.title);
+		setText(create(text, '', 'small'), item.sub);
 	},
 	cast: (el, person) => {
 		const picture = create(el, 'fast-face');
@@ -322,6 +387,8 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	const laterTitle = create(boardMoved, 'fast-label fast-label-later');
 	setText(laterTitle, 'Later today');
 	const tileList = create(boardMoved);
+	const chooseTile = create(boardMoved, 'fast-tile fast-late fast-choose');
+	setText(chooseTile, '＋  Choose your sports');
 
 	const live = create(page);
 	const chips = create(live, 'fast-jumps');
@@ -335,12 +402,15 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	const shelf = create(page, 'fast-shelf');
 	const rowList = create(shelf, 'fast-rows');
 
+	const listBox = create(page, 'fast-choices fast-list');
+	const drawLines = createLines(listBox, LIST_VIEW);
+
 	const empty = create(page, 'fast-empty');
 	empty.setAttribute('data-empty', '');
 
 	const panel = create(page, 'fast-panel');
 	const panelTitle = create(panel, 'fast-panel-title');
-	const choiceList = create(create(panel, 'fast-choices'));
+	const drawChoices = createLines(create(panel, 'fast-choices'), CHOICE_VIEW);
 
 	const hint = create(page, 'fast-hint');
 	hint.setAttribute('data-hint', '');
@@ -553,10 +623,10 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	};
 
 	const drawBoard = (state) => {
-		const {tiles: all, title: heading} = boardOf(state);
-		const at = eventFocus(state);
-		const focus = all[at];
-		const shift = focus ? Math.max(0, focus.y + focus.h - BOARD_BOTTOM) : 0;
+		const {tiles: all, title: heading, choose} = boardOf(state);
+		const focus = all[eventFocus(state)] || choose;
+		const event = focus === choose ? null : focus.event;
+		const shift = Math.max(0, focus.y + focus.h - BOARD_BOTTOM);
 		setShift(boardMoved, 0, -shift);
 		setText(boardTitle, heading);
 		setShown(laterTitle, all.some((tile) => tile.late));
@@ -577,17 +647,19 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		});
 		while (tileList.children.length > near.length) tileList.removeChild(tileList.lastChild);
 		tiles = next;
+		const place = `${choose.y}px`;
+		if (chooseTile.style.top !== place) chooseTile.style.top = place;
 
-		const [color, ink] = COLORS[focus?.event.sport] || NEUTRAL;
+		const [color, ink] = COLORS[event?.sport] || NEUTRAL;
 		want({url: '', color, scrim: 'plain', hero: null, near: []});
-		setFocus(focus ? next[focus.id].el : empty, focus?.late ? ink : '');
+		setFocus(event ? next[focus.id].el : chooseTile, focus.late ? ink : '');
 		const sports = viewsOf(state).names.length > 1;
 		return {
-			blank: focus ? '' : `No live sport in the guide${state.channels.length ? '' : '. The server sent no channels. Trying again.'}`,
+			blank: all.length ? '' : `No live sport in the guide${state.channels.length ? '' : '. The server sent no channels. Trying again.'}`,
 			hints: [
-				focus && ['OK', focus.event.start <= state.now ? 'Watch' : 'Show in the guide'],
+				['OK', !event ? 'Open' : event.start <= state.now ? 'Watch' : 'Show in the guide'],
 				sports && [CHANNEL_KEYS, 'Sport'],
-				!focus && ['RETURN', 'Close Moonfin']
+				!all.length && ['RETURN', 'Close Moonfin']
 			]
 		};
 	};
@@ -780,7 +852,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			y += HEIGHT[entry.kind] + (entry.title ? HEADING : 0);
 			return at;
 		});
-		const reach = ['genres', 'search'].includes(current.type) ? 3 : 2;
+		const reach = {genres: 3, search: 4}[current.type] || 2;
 		const near = (i) => Math.abs(i - focus.row) <= reach && i < rows.length;
 		Object.keys(shelfRows).forEach((i) => {
 			if (near(Number(i))) return;
@@ -849,6 +921,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	const okHint = (state, row, {column, item}) => {
 		const {type} = top(state);
 		if (row.kind === 'programme') return item.start <= state.now ? 'Watch' : 'Show in the guide';
+		if (row.kind === 'follow') return 'Follow';
 		if (row.kind === 'filter') return 'Change';
 		if (row.kind === 'episode' && type === 'title') return 'Play';
 		if (row.kind === 'action') return column ? 'Select' : 'Play';
@@ -920,7 +993,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		const missing = ['movies', 'shows', 'actors'].filter((list) => !state[list]);
 		const failed = missing.some((list) => state.failed[list]) && 'Jellyfin did not answer. Trying again.';
 		let blank = '';
-		if (!text) blank = 'Press each number once. For “Brave”, press 2 7 2 8 3.\nYou find movies, shows, anime, people and TV programmes.';
+		if (!text) blank = 'Press each number once. For “Brave”, press 2 7 2 8 3.\nYou find movies, shows, anime, people, teams and TV programmes.';
 		else if (!found) {
 			blank = missing.length ? failed || 'Searching. Not everything is loaded yet.' : 'Nothing found. Press 1 to delete the last letter.';
 		}
@@ -933,32 +1006,46 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 		};
 	};
 
+	// ---- settings ----
+
+	const drawList = (state) => {
+		const current = top(state);
+		const rows = rowsOf(state);
+		const {row, item} = focusOf(state);
+		const sport = item?.sport || current.sport;
+		const [color, ink] = COLORS[sport] || NEUTRAL;
+		setText(title, current.title);
+		want({url: PICTURES[sport] || '', color, scrim: 'list', hero: null, near: []});
+		setFocus(drawLines(rows, row) || empty, ink);
+		return {
+			blank: rows.length ? '' : 'Nothing in the guide yet',
+			hints: [
+				item && ['OK', 'Select'],
+				sectionOf(state) === 'settings' && [CHANNEL_KEYS, 'View'],
+				!['settings', 'sports'].includes(current.type) && ['RETURN', 'Back']
+			]
+		};
+	};
+
 	// ---- filter panel ----
 
 	let drawnChoice = null;
+	let choiceRows = [];
 
 	const drawChoice = (state, color) => {
 		const {choice} = state;
 		setShown(panel, Boolean(choice));
 		if (drawnChoice !== choice) {
 			drawnChoice = choice;
-			choiceList.textContent = '';
-			choice?.options.forEach(({value, count}) => {
-				const el = create(choiceList, 'fast-choice');
-				el.setAttribute('data-choice', value);
-				setText(create(el, '', 'span'), value);
-				if (value === filterOf(state)[choice.key]) setText(create(el, '', 'b'), '✓');
-				if (count !== undefined) setText(create(el, '', 'small'), String(count));
-			});
+			choiceRows = (choice?.options || []).map(({value, count}) => ({title: '', items: [{
+				name: value, value: count === undefined ? '' : String(count), checked: value === filterOf(state)[choice.key], hook: 'choice', key: value
+			}]}));
+			if (!choice) drawChoices([], 0);
 		}
 		if (!choice) return null;
 		panel.style.background = `rgba(${color},.97)`;
 		setText(panelTitle, choice.key.charAt(0).toUpperCase() + choice.key.slice(1));
-		const focusAt = CHOICE_TOP + choice.index * CHOICE_ROW;
-		const height = CHOICE_TOP + choice.options.length * CHOICE_ROW + CHOICE_FOCUS - CHOICE_ROW;
-		const shift = Math.min(Math.max(0, focusAt - (CHOICE_VIEW - CHOICE_FOCUS) * 0.42), Math.max(0, height - CHOICE_VIEW + 110));
-		setShift(choiceList, 0, -Math.round(shift));
-		setFocus(choiceList.children[choice.index], MOVIE_INK);
+		setFocus(drawChoices(choiceRows, choice.index), MOVIE_INK);
 		return [['OK', 'Select'], ['RETURN', 'Close']];
 	};
 
@@ -985,26 +1072,44 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 	};
 	message('');
 
+	let noticeBox = null;
+	let drawnNotice = null;
+	const drawNotice = (state) => {
+		const {notice} = state;
+		if (drawnNotice === notice) return;
+		drawnNotice = notice;
+		if (noticeBox) root.removeChild(noticeBox);
+		noticeBox = notice && create(root, 'fast-message fast-notice');
+		if (!notice) return;
+		noticeBox.setAttribute('data-notice', '');
+		setText(create(noticeBox, '', 'span'), noticeText(state));
+		createCap(noticeBox, 'RED');
+		setText(create(noticeBox, '', 'span'), 'Now');
+	};
+
 	return {
 		draw: (state) => {
 			const isLive = state.page === 'live';
 			const isNow = state.page === 'now';
 			const isSearch = state.page === 'search';
 			const isGrid = GRIDS.includes(state.page);
+			const isList = Boolean(LINE_PAGES[state.page]);
 			if (page.getAttribute('data-fast-page') !== state.page) {
 				page.setAttribute('data-fast-page', state.page);
 				setShown(live, isLive);
 				setShown(board, isNow);
-				setShown(shelf, !isLive && !isNow);
+				setShown(shelf, !isLive && !isNow && !isList);
+				setShown(listBox, isList);
 				setShown(head, !isNow && !isGrid && !isSearch);
 				setShown(search, isSearch);
 				setShown(libraryTitle, isGrid);
-				setShown(pageTitle, !isLive);
+				setShown(pageTitle, !isLive && !isList);
+				setShown(facts, !isList);
 				setClass(facts, isLive ? 'fast-facts fast-facts-live' : 'fast-facts');
-				if (isLive) showLogo(null);
+				if (isLive || isList) showLogo(null);
 			}
 			setText(time, clock(state.now));
-			const drawPage = {now: drawBoard, live: drawLive, search: drawSearch}[state.page] || drawShelf;
+			const drawPage = {now: drawBoard, live: drawLive, search: drawSearch}[state.page] || (isList ? drawList : drawShelf);
 			const {blank, hints} = drawPage(state);
 			drawSide(state);
 			setText(empty, blank || '');
@@ -1012,6 +1117,7 @@ export const createView = (root, {isHeld = () => false} = {}) => {
 			const choosing = drawChoice(state, isGrid ? wanted.color : NEUTRAL[0]);
 			setClass(hint, choosing ? 'fast-hint fast-hint-panel' : 'fast-hint');
 			drawHint(choosing || hints);
+			drawNotice(state);
 		},
 		message,
 		destroy: () => {

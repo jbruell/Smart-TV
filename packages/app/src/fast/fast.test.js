@@ -2,7 +2,7 @@ import {act} from '@testing-library/react';
 
 const mockSession = {
 	restoreSession: jest.fn(), loadGuide: jest.fn(), loadMovies: jest.fn(), loadBoxes: jest.fn(), loadDetails: jest.fn(), loadPerson: jest.fn(),
-	loadShows: jest.fn(), loadShow: jest.fn(), loadActors: jest.fn()
+	loadShows: jest.fn(), loadShow: jest.fn(), loadActors: jest.fn(), saveSettings: jest.fn()
 };
 const mockApi = {setWatched: jest.fn(), setFavorite: jest.fn()};
 const mockSocket = {open: false, listeners: new Set()};
@@ -45,6 +45,8 @@ const {paceArrowKeys} = require('../utils/keys');
 
 const CODES = {OK: 13, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, RETURN: 10009, EXIT: 10182, GUIDE: 458, INFO: 457, RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, CHUP: 427, CHDN: 428};
 const MIN = 60000;
+// Search, the settings, and there the last line.
+const OPEN_APP = '0 0 DOWN DOWN DOWN DOWN DOWN DOWN OK';
 const TICKS = 10000 * MIN;
 const NOW = new Date(2026, 11, 23, 20, 34).getTime();
 
@@ -124,6 +126,7 @@ const begin = async (session = {}) => {
 };
 const toMovies = () => press('YELLOW');
 const events = () => $$('[data-event]').map((tile) => tile.dataset.event);
+const emptyText = () => $('[data-empty]').textContent;
 const hint = () => $('[data-hint]').textContent;
 const pageName = () => $('[data-fast-page]').dataset.fastPage;
 const beginSport = async (session) => {
@@ -156,6 +159,7 @@ beforeEach(() => {
 	mockSession.loadPerson.mockReset().mockResolvedValue([parseMovie(rawMovie(3))]);
 	mockSession.loadShows.mockReset().mockResolvedValue(libraries());
 	mockSession.loadShow.mockReset().mockResolvedValue(showWith(rawEpisodes, 'e2'));
+	mockSession.saveSettings.mockReset().mockImplementation((changes) => Promise.resolve(changes));
 	mockSession.loadActors.mockReset().mockResolvedValue([{id: 'p1', name: 'Al Bravo', count: 2, tag: 'x'}]);
 	mockApi.setWatched.mockReset().mockResolvedValue({});
 	mockApi.setFavorite.mockReset().mockResolvedValue({});
@@ -229,7 +233,8 @@ describe('a slow or empty server', () => {
 	test('a guide without channels says so, keeps the page keys and is asked for again', async () => {
 		mockSession.loadGuide.mockResolvedValue({channels: [], programs: {}});
 		await begin();
-		expect(focused().textContent).toContain('No live sport in the guide');
+		expect(emptyText()).toBe('No live sport in the guide. The server sent no channels. Trying again.');
+		expect(focused().textContent).toContain('Choose your sports');
 		await press('GREEN');
 		expect($('[data-fast-page]').textContent).toContain('The server sent no channels');
 		mockSession.loadGuide.mockResolvedValue({channels, programs});
@@ -304,10 +309,10 @@ describe('the pages and their keys', () => {
 		expect(openApp).not.toHaveBeenCalled();
 	});
 
-	test('BLUE and 0 open their pages at once, only the second 0 opens the full app', async () => {
+	test('BLUE and 0 open their pages at once, and 0 changes between Search and the settings', async () => {
 		await begin();
 		const seen = [];
-		for (const name of ['BLUE', 'BLUE', '0', 'BLUE', 'GREEN', '0']) {
+		for (const name of ['BLUE', 'BLUE', '0', 'BLUE', 'GREEN', '0', '0', '0']) {
 			down(name);
 			down(name, {repeat: true});
 			seen.push([pageName(), $('[data-page][data-active="true"]').dataset.page]);
@@ -315,15 +320,11 @@ describe('the pages and their keys', () => {
 			expect($('[data-message]').textContent).toBe('');
 		}
 		expect(seen).toEqual([
-			['shows', 'TV Shows'], ['anime', 'Anime'], ['search', 'Search'], ['shows', 'TV Shows'], ['live', 'Live TV'], ['search', 'Search']
+			['shows', 'TV Shows'], ['anime', 'Anime'], ['search', 'Search'], ['shows', 'TV Shows'], ['live', 'Live TV'], ['search', 'Search'],
+			['settings', 'Settings'], ['search', 'Search']
 		]);
 		await settle(1000);
 		expect(openApp).not.toHaveBeenCalled();
-		await press('0');
-		await settle(50);
-		expect(launches()).toEqual([{type: 'settings'}]);
-		await leaveApp();
-		expect(pageName()).toBe('search');
 	});
 
 	test('without an Anime library the left side has six pages', async () => {
@@ -351,7 +352,6 @@ describe('Now', () => {
 		await beginSport();
 		const text = $('[data-fast-page]').textContent;
 		expect(text).toMatch(/On now.*Later today/);
-		expect(text).not.toContain('Choose your sports');
 		expect($$('[data-big="true"]').map((tile) => tile.dataset.event)).toEqual(['e0']);
 		expect(Array.from($('[data-event="e0"]').querySelectorAll('.fast-team'), (team) => team.textContent)).toEqual(['Home 0', 'Away 0']);
 		expect($('[data-event="e12"]').dataset.late).toBe('true');
@@ -723,7 +723,7 @@ describe('All movies', () => {
 		mockSession.loadBoxes.mockResolvedValue(boxes);
 		await begin();
 		await toAll();
-		await press('0 0');
+		await press(OPEN_APP);
 		await settle(50);
 		mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {fastCollections: 'each'}});
 		await leaveApp();
@@ -890,7 +890,6 @@ describe('RETURN and EXIT', () => {
 const card = (id) => $(`[data-card="${id}"]`);
 const rowTitles = () => $$('[data-row]').map((row) => row.dataset.row);
 const message = () => $('[data-message]').textContent;
-const emptyText = () => $('[data-empty]').textContent;
 const later = () => {
 	const wait = {};
 	wait.promise = new Promise((resolve, reject) => Object.assign(wait, {resolve, reject}));
@@ -1000,12 +999,12 @@ describe('TV Shows', () => {
 		const first = later();
 		mockSession.loadShows.mockReturnValueOnce(first.promise);
 		await begin();
-		await press('0 0');
+		await press(OPEN_APP);
 		await settle(50);
 		await leaveApp();
 		expect(mockSession.loadShows).toHaveBeenCalledTimes(1);
 		first.resolve(libraries({shows: []}));
-		await settle(50);
+		await settle(2000);
 		expect(mockSession.loadShows).toHaveBeenCalledTimes(2);
 		await press('BLUE');
 		expect(card('s0')).not.toBeNull();
@@ -1049,7 +1048,7 @@ describe('TV Shows', () => {
 		const shows = later();
 		const title = later();
 		await begin();
-		await press('0 0');
+		await press(OPEN_APP);
 		await settle(50);
 		mockSession.loadShows.mockReturnValue(shows.promise);
 		mockSession.loadShow.mockReturnValue(title.promise);
@@ -1069,7 +1068,7 @@ describe('TV Shows', () => {
 	test('an older answer does not bring the next episode of a watched show back', async () => {
 		const shows = later();
 		await begin();
-		await press('0 0');
+		await press(OPEN_APP);
 		await settle(50);
 		mockSession.loadShows.mockReturnValue(shows.promise);
 		await leaveApp();
@@ -1138,7 +1137,7 @@ describe('TV Shows', () => {
 	test('a title answer newer than the list keeps its user data', async () => {
 		const shows = later();
 		await begin();
-		await press('0 0');
+		await press(OPEN_APP);
 		await settle(50);
 		mockSession.loadShows.mockReturnValue(shows.promise);
 		await leaveApp();
@@ -1190,7 +1189,7 @@ describe('TV Shows', () => {
 		lates[0]({next: [parseEpisode(rawEpisodes[1])]});
 		await settle(2000);
 		expect(focused().dataset.card).toBe('e2');
-		await press('BLUE 0 0');
+		await press(`BLUE ${OPEN_APP}`);
 		await settle(50);
 		await leaveApp();
 		await settle(2000);
@@ -1315,7 +1314,7 @@ describe('Search', () => {
 			'1Delete', '2abc', '3def', '4ghi', '5jkl', '6mno', '7pqrs', '8tuv', '9wxyz'
 		]);
 		expect(focused().dataset.key).toBe('1');
-		expect(emptyText()).toBe('Press each number once. For “Brave”, press 2 7 2 8 3.\nYou find movies, shows, anime, people and TV programmes.');
+		expect(emptyText()).toBe('Press each number once. For “Brave”, press 2 7 2 8 3.\nYou find movies, shows, anime, people, teams and TV programmes.');
 		expect(hint()).toMatch(/^2–9\s*Type\s*1\s*Delete$/);
 		expect($('[data-view]')).toBeNull();
 	});
@@ -1344,25 +1343,25 @@ describe('Search', () => {
 		expect(mockSession.loadActors).toHaveBeenCalledTimes(1);
 	});
 
-	test('all three rows of results are there while the focus is on the keys', async () => {
+	test('all rows of results are there while the focus is on the keys', async () => {
 		brave();
 		await begin();
 		await press('0');
 		await settle(2000);
 		await press('2');
 		expect(focused().dataset.key).toBe('1');
-		expect(rowTitles()).toEqual(['Movies, shows and anime', 'People', 'TV programmes']);
+		expect(rowTitles()).toEqual(['Movies, shows and anime', 'Teams and competitions', 'People', 'TV programmes']);
 		expect(card('c0-News')).not.toBeNull();
-		await press('DOWN DOWN DOWN');
+		await press('DOWN DOWN DOWN DOWN');
 		expect(focused().dataset.card).toBe('c0-News');
-		expect(rowTitles()).toEqual(['Movies, shows and anime', 'People', 'TV programmes']);
+		expect(rowTitles()).toEqual(['Movies, shows and anime', 'Teams and competitions', 'People', 'TV programmes']);
 	});
 
 	test('it says what is missing, and an error is tried again', async () => {
 		brave();
 		const first = later();
 		mockSession.loadActors.mockReturnValueOnce(first.promise);
-		await begin();
+		await begin({settings: {fastFollow: []}});
 		expect(mockSession.loadActors).not.toHaveBeenCalled();
 		await press('0 9');
 		expect(emptyText()).toBe('Searching. Not everything is loaded yet.');
@@ -1415,5 +1414,241 @@ describe('Search', () => {
 		expect(focused().dataset.card).toBe('m1');
 		await press('RETURN');
 		expect(message()).toBe('Press RETURN again to close Moonfin');
+	});
+});
+
+describe('Settings', () => {
+	const line = (key) => $(`[data-setting="${key}"]`);
+	const follow = (key) => $(`[data-follow="${key}"]`);
+	const follows = () => $$('[data-follow]').map((entry) => entry.dataset.follow);
+	const RED_TEAM = {v: 'Red Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 3};
+	const SNOOKER = {v: 'Snooker', sp: 'Snooker', k: 'sport', p: 2};
+	const guideOf = (...shown) => ({channels, programs: shown.reduce((all, [Name, from, extra], i) => ({...all, [`c${i}`]: [sportOf(i, {
+		Name, StartDate: new Date(NOW + from * MIN).toISOString(), EndDate: new Date(NOW + (from + 90) * MIN).toISOString(), ...extra
+	})]}), {})});
+	const guide = guideOf(['Live PL: Red Town - Blue Town', -10], ['Live Handball: Home - Away', 60], ['Snooker: Cup', -20, {ChannelName: 'Eurosport 1'}]);
+	let stored;
+	const beginWith = async (settings, programme = guide) => {
+		stored = settings;
+		mockSession.loadGuide.mockResolvedValue(programme);
+		mockSession.saveSettings.mockImplementation(async (changes) => {
+			stored = {...stored, ...changes};
+			return stored;
+		});
+		await begin({settings});
+	};
+
+	test('the lines have their order and show what is stored', async () => {
+		await beginWith({
+			fastFollow: [RED_TEAM, SNOOKER], fastNotice: false, fastCollections: 'each', subtitleMode: 'always', subtitleLanguage: 'deu',
+			preferDefaultAudioTrack: true, seekStep: 30
+		});
+		await press('0 0');
+		expect($$('[data-setting]').map((entry) => entry.dataset.setting)).toEqual([
+			'sports', 'fastNotice', 'fastCollections', 'subtitles', 'audio', 'seekStep', 'all'
+		]);
+		[['sports', '2 followed'], ['fastNotice', 'Off'], ['fastCollections', 'Each title'], ['subtitles', 'German'], ['audio', 'Original'],
+			['seekStep', '30 seconds']].forEach(([key, value]) => expect(line(key).textContent).toContain(value));
+		expect(focused()).toBe(line('sports'));
+		expect(openApp).not.toHaveBeenCalled();
+	});
+
+	test('CH changes between All settings and My sports', async () => {
+		await beginWith({fastFollow: [RED_TEAM]});
+		await press('0 0');
+		expect($$('[data-view]').map((entry) => entry.dataset.view)).toEqual(['All settings', 'My sports']);
+		for (const [name, page, view] of [['CHDN', 'sports', 'My sports'], ['CHDN', 'settings', 'All settings'], ['CHUP', 'sports', 'My sports']]) {
+			await press(name);
+			expect(pageName()).toBe(page);
+			expect($('[data-view][data-active="true"]').dataset.view).toBe(view);
+		}
+	});
+
+	test.each([
+		['fastNotice', 1, 'false', {fastNotice: false}, 'Notice for “Must see”: Off'],
+		['fastCollections', 2, 'each', {fastCollections: 'each'}, 'Collections: Each title'],
+		['subtitles', 3, 'eng', {subtitleMode: 'always', subtitleLanguage: 'eng'}, 'Subtitles: English'],
+		['subtitles', 3, 'none', {subtitleMode: 'none'}, 'Subtitles: Off'],
+		['audio', 4, 'deu', {preferDefaultAudioTrack: false, audioLanguage: 'deu'}, 'Audio: German'],
+		['audio', 4, 'original', {preferDefaultAudioTrack: true}, 'Audio: Original'],
+		['seekStep', 5, '20', {seekStep: 20}, 'Skip with ◀ ▶: 20 seconds']
+	])('OK on an option of %s (line %i, %s) saves only its keys and comes back to the line', async (key, steps, option, changes, text) => {
+		await beginWith({unknown: 7, subtitleMode: 'default'});
+		await press(`0 0${' DOWN'.repeat(steps)} OK`);
+		expect(pageName()).toBe('option');
+		await press('UP UP UP UP');
+		while (focused().dataset.option !== option) await press('DOWN');
+		await press('OK');
+		expect(mockSession.saveSettings.mock.calls).toEqual([[changes]]);
+		expect(stored).toEqual({unknown: 7, subtitleMode: 'default', ...changes});
+		expect(pageName()).toBe('settings');
+		expect(focused()).toBe(line(key));
+		expect(focused().textContent).toContain(text.split(': ')[1]);
+		expect(message()).toBe(text);
+	});
+
+	test('a value without an option is called Other, and to look at it saves nothing', async () => {
+		await beginWith({subtitleMode: 'always', subtitleLanguage: 'fra', preferDefaultAudioTrack: false, audioLanguage: '', seekStep: 15});
+		await press('0 0');
+		['subtitles', 'audio', 'seekStep'].forEach((key) => expect(line(key).textContent).toContain('Other'));
+		await press('DOWN DOWN DOWN DOWN DOWN OK');
+		expect($$('[data-option]').map((entry) => entry.dataset.option)).toEqual(['5', '10', '20', '30']);
+		expect($('[data-checked="true"]')).toBeNull();
+		await press('RETURN');
+		expect(focused()).toBe(line('seekStep'));
+		expect(mockSession.saveSettings).not.toHaveBeenCalled();
+	});
+
+	test('a save that fails brings the old value back and says so', async () => {
+		await beginWith({seekStep: 30});
+		mockSession.saveSettings.mockRejectedValue(new Error('no'));
+		await press('0 0 DOWN DOWN DOWN DOWN DOWN OK UP OK');
+		expect(line('seekStep').textContent).toContain('30 seconds');
+		expect(message()).toBe('This setting could not be saved');
+	});
+
+	test('a save that fails goes back also when a later one works', async () => {
+		await beginWith({seekStep: 30, fastNotice: true});
+		let fail, finish;
+		mockSession.saveSettings.mockReturnValueOnce(new Promise((resolve, reject) => { fail = reject; }))
+			.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		await press('0 0 DOWN OK DOWN OK DOWN OK DOWN OK');
+		fail(new Error('no'));
+		await settle(20);
+		expect(line('fastCollections').textContent).toContain('Each title');
+		finish({seekStep: 30, fastNotice: true, fastCollections: 'each'});
+		await settle(20);
+		expect(line('fastNotice').textContent).toContain('On');
+		expect(line('fastCollections').textContent).toContain('Each title');
+	});
+
+	test('the full app opens only after a save, and shows its changes when it closes', async () => {
+		await beginWith({seekStep: 30});
+		let finish;
+		mockSession.saveSettings.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+		await press('0 0 DOWN DOWN DOWN DOWN DOWN OK UP OK DOWN OK');
+		await settle(500);
+		expect(openApp).not.toHaveBeenCalled();
+		finish({seekStep: 20});
+		await settle(50);
+		expect(launches()).toEqual([{type: 'settings'}]);
+		mockSession.restoreSession.mockResolvedValue({status: 'ok', user: {Id: 'u1'}, settings: {seekStep: 5}});
+		await leaveApp();
+		expect(focused()).toBe(line('all'));
+		expect(line('seekStep').textContent).toContain('5 seconds');
+	});
+
+	test('My sports shows each entry under its level with what the guide has for it', async () => {
+		await beginWith({fastFollow: [
+			{v: 'Handball', sp: 'Handball', k: 'sport', p: 1}, {v: 'NHL', sp: 'Ice hockey', lg: 'NHL', k: 'league', p: 2}, SNOOKER, RED_TEAM
+		]});
+		await press('0 0 OK');
+		expect(focused().textContent).toContain('Follow something new');
+		expect(follows()).toEqual(['team:Red Town', 'league:NHL', 'sport:Snooker', 'sport:Handball']);
+		expect($('.fast-list').textContent).toMatch(/Must see.*Interested.*If nothing else is on/);
+		expect(follow('team:Red Town').textContent).toContain('Live now: Red Town – Blue Town');
+		expect(follow('sport:Snooker').textContent).toContain('On TV: Snooker Cup');
+		expect(follow('sport:Handball').textContent).toContain('Next: 21:34, Home – Away');
+		expect(follow('league:NHL').textContent).toContain('Nothing in the guide for the next days');
+	});
+
+	test('a sport, a competition and a team can be followed, changed and removed, and Now follows at once', async () => {
+		await beginWith({fastFollow: []}, guideOf(['Live PL: Red Town - Blue Town', -10], ['Live Handball: Home - Away', -5], ['Live Snooker: Cup', 60]));
+		await press('0 0 OK OK');
+		expect(pageName()).toBe('follow');
+		expect(follows()).toEqual(['sport:Football', 'sport:Handball', 'sport:Snooker']);
+		await press('DOWN OK OK');
+		expect(pageName()).toBe('level');
+		expect($$('[data-level]').map((entry) => entry.dataset.level)).toEqual(['3', '2', '1']);
+		await press('DOWN OK');
+		expect(message()).toBe('Handball: Interested');
+		expect(focused()).toBe(follow('sport:Handball'));
+		await press('UP OK OK DOWN OK DOWN OK DOWN DOWN OK');
+		expect(stored.fastFollow).toEqual([
+			{v: 'Handball', sp: 'Handball', k: 'sport', p: 2}, {v: 'Blue Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 1}
+		]);
+		await press('RED');
+		expect($('[data-event]').dataset.event).toBe('e1');
+		await press('0 0 OK DOWN OK DOWN DOWN DOWN OK');
+		expect(message()).toBe('Handball removed');
+		expect(follows()).toEqual(['team:Blue Town']);
+		expect(stored.fastFollow).toEqual([{v: 'Blue Town', sp: 'Football', lg: 'Premier League', k: 'team', p: 1}]);
+		await press('RED');
+		expect($('[data-event]').dataset.event).toBe('e0');
+	});
+
+	test('an empty follow list stays empty', async () => {
+		await beginWith({fastFollow: []});
+		expect($('[data-event]').dataset.event).toBe('e0');
+		await press('0 0 OK');
+		expect(follows()).toEqual([]);
+		expect(focused().textContent).toContain('Follow something new');
+	});
+
+	test('without a guide the pages of the follow list open empty', async () => {
+		await beginWith({fastFollow: []}, {channels: [], programs: {}});
+		await press('0 0 OK OK');
+		expect(pageName()).toBe('follow');
+		expect(emptyText()).toBe('Nothing in the guide yet');
+		await press('OK DOWN RETURN');
+		expect(pageName()).toBe('sports');
+	});
+
+	test('Choose your sports comes after the last event and opens My sports', async () => {
+		await beginWith({fastFollow: [RED_TEAM]});
+		await press('RIGHT DOWN DOWN');
+		expect(focused().textContent).toContain('Choose your sports');
+		await press('OK');
+		expect(pageName()).toBe('sports');
+		await press('RETURN');
+		expect(pageName()).toBe('settings');
+	});
+
+	test('Search finds a team, and its level page comes back to the same text', async () => {
+		await beginWith({fastFollow: []});
+		await press('0 7 3 3 DOWN');
+		expect(focused().textContent).toContain('Red TownFollow this team');
+		await press('OK RETURN');
+		expect($('[data-typed]').textContent).toMatch(/^7.*3.*3/);
+		await press('OK OK');
+		expect(pageName()).toBe('search');
+		expect(focused().textContent).toContain('Red TownFollowing: Must see');
+		expect(stored.fastFollow).toEqual([RED_TEAM]);
+	});
+
+	const starting = guideOf(['Live PL: Red Town - Blue Town', 1], ['Live PL: Red Town - Blue Town', 1], ['Live Handball: Home - Away', -5]);
+	test('a must-see event that starts is said once for ten seconds and leaves the page alone', async () => {
+		await beginWith({fastFollow: [RED_TEAM]}, starting);
+		await press('YELLOW RIGHT');
+		const before = focused();
+		await settle(60000);
+		expect($$('[data-notice]').map((entry) => entry.textContent)).toEqual(['Red Town has startedNow']);
+		expect(focused()).toBe(before);
+		await press('LEFT');
+		expect(pageName()).toBe('movies');
+		expect($('[data-notice]')).not.toBeNull();
+		await settle(10000);
+		expect($('[data-notice]')).toBeNull();
+		await settle(120000);
+		expect($('[data-notice]')).toBeNull();
+	});
+
+	test('RED goes from the notice to the event', async () => {
+		await beginWith({fastFollow: [RED_TEAM]}, starting);
+		await press('CHDN');
+		await settle(60000);
+		await press('RED');
+		expect($('[data-notice]')).toBeNull();
+		expect(focused().textContent).toContain('Red Town');
+	});
+
+	test.each([
+		['the notice is off', {fastFollow: [RED_TEAM], fastNotice: false}, 1],
+		['the event is not a must-see', {fastFollow: [{...RED_TEAM, p: 2}]}, 1],
+		['the event ran before the start', {fastFollow: [RED_TEAM]}, -1]
+	])('there is no notice when %s', async (name, settings, from) => {
+		await beginWith(settings, guideOf(['Live PL: Red Town - Blue Town', from]));
+		await settle(60000);
+		expect($('[data-notice]')).toBeNull();
 	});
 });

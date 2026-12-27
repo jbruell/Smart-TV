@@ -4,9 +4,10 @@ import * as userDataSync from '../services/userDataSync';
 import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
 import {
-	FOLLOW, changeGuide, changeLibrary, changeUserData, createState, key, movieById, noGuide, sectionOf, setPerson, setUserData, takeAnswer, top
+	changeGuide, changeLibrary, changeUserData, createState, dueNotice, key, movieById, noGuide, sectionOf, setPerson, setUserData, takeAnswer,
+	takeSettings, top
 } from './logic';
-import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession} from './session';
+import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession, saveSettings} from './session';
 import {afterFrame, createSpeed} from './speed';
 import {createView, showConnecting} from './view';
 
@@ -28,13 +29,6 @@ const KEY_NAMES = {
 };
 const nameOf = (code) => (code >= 48 && code <= 57 ? String(code - 48) : KEY_NAMES[code]);
 const ARROWS = ['LEFT', 'UP', 'RIGHT', 'DOWN'];
-
-const closeOnBackOf = (settings) => (settings.exitConfirmation === false ? true : undefined);
-
-const choicesOf = (settings) => ({
-	follow: Array.isArray(settings.fastFollow) ? settings.fastFollow : FOLLOW,
-	onePoster: settings.fastCollections !== 'each'
-});
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -75,6 +69,10 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	let closeApp = null;
 	// The last launch after which the server could not be asked about the account.
 	let unchecked = null;
+	// The settings as they are in the storage, and the last save.
+	let stored = settings;
+	let saving = Promise.resolve();
+	let saveFailed = false;
 	// The loads that run now, by list, and the turn of the last answer that is shown, by list or title.
 	const loads = {};
 	const shownTurns = {};
@@ -102,7 +100,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	stopWaiting();
 	const view = createView(root, {isHeld: () => held !== null});
 	const speed = createSpeed(root);
-	const state = createState({now: Date.now(), ...guide, closeOnBack: closeOnBackOf(settings), ...choicesOf(settings)});
+	const state = createState({now: Date.now(), ...guide, settings});
 
 	const draw = () => {
 		if (!away) view.draw(state);
@@ -237,6 +235,24 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		}
 	};
 
+	// The page already shows the new value, so only a failure changes it again.
+	const save = async (changes) => {
+		const mine = saving = saveSettings(changes);
+		try {
+			stored = await mine;
+		} catch (err) {
+			console.warn('[fast] The settings were not saved:', err);
+			saveFailed = true;
+			if (!away) view.message('This setting could not be saved');
+		}
+		// While another save runs, its new value stays on the page.
+		if (saving !== mine || !saveFailed) return;
+		saveFailed = false;
+		takeSettings(state, stored);
+		draw();
+	};
+	const saved = () => saving.catch(() => {});
+
 	// ---- the full app ----
 
 	const listen = () => {
@@ -290,7 +306,9 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	// Anything can have changed in the full app: the account, its PIN, the settings, the titles.
 	const checkAfterApp = async (launch) => {
+		const before = stored;
 		const session = await restoreSession({retry: true});
+		await saved();
 		if (away) return;
 		const offline = session?.status === 'offline';
 		unchecked = offline ? launch : null;
@@ -304,8 +322,9 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		}
 		if (offline) return;
 		if (session?.settings) {
-			state.closeOnBack = closeOnBackOf(session.settings);
-			changeLibrary(state, choicesOf(session.settings));
+			// A save since then is newer than what the session has read.
+			if (stored === before) stored = session.settings;
+			takeSettings(state, stored);
 			draw();
 		}
 		if (launch.type === 'channel') return;
@@ -320,6 +339,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		carried = held !== null;
 		view.message('Opening', true);
 		await new Promise(afterFrame);
+		await saved();
 		unlisten();
 		let left = false;
 		let unmount;
@@ -365,6 +385,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 				});
 			case 'settings':
 				return handOff({type: 'settings'});
+			case 'save':
+				return save(command.changes);
 			case 'title':
 				return openTitle(command.id);
 			case 'person':
@@ -457,8 +479,18 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	window.addEventListener('keyup', onKeyUp, true);
 	document.addEventListener('visibilitychange', onVisibility);
 	const ticker = setInterval(() => {
-		if (away || document.hidden || Date.now() - lastKeyAt < QUIET_MS) return;
+		if (away || document.hidden) return;
 		state.now = Date.now();
+		const notice = dueNotice(state);
+		if (notice) {
+			draw();
+			setTimeout(() => {
+				if (state.notice !== notice) return;
+				state.notice = null;
+				draw();
+			}, notice.until - state.now);
+		}
+		if (Date.now() - lastKeyAt < QUIET_MS) return;
 		changeGuide(state);
 		draw();
 		refresh();

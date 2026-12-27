@@ -345,8 +345,8 @@ export const movieRows = (movies, boxes, every = indexById(movies)) => {
 const showRows = (shows, next) => {
 	const byId = indexById(shows);
 	const shown = {};
-	const episodes = next.filter(({showId}) => {
-		if (!byId[showId] || shown[showId]) return false;
+	const episodes = next.filter(({showId, played}) => {
+		if (played || !byId[showId] || shown[showId]) return false;
 		shown[showId] = true;
 		return true;
 	});
@@ -482,6 +482,8 @@ const KEY_OF = LETTERS.reduce((keys, letters, digit) => {
 	});
 	return keys;
 }, {});
+// NFD does not split these.
+const PLAIN = {ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd'};
 const BETWEEN_WORDS = /[\s!-&(-/:-@[-`{-~\u2010-\u2018\u201a-\u2027]+/;
 
 const typings = new Map();
@@ -490,7 +492,7 @@ const typingOf = (text) => {
 	let typing = typings.get(text);
 	if (!typing) {
 		typing = {keys: '', starts: []};
-		text.toLowerCase().normalize('NFD').replace(/ß/g, 'ss').split(BETWEEN_WORDS).forEach((word) => {
+		text.toLowerCase().normalize('NFD').replace(/[ßæœøłđ]/g, (char) => PLAIN[char]).split(BETWEEN_WORDS).forEach((word) => {
 			const keys = word.split('').map((char) => KEY_OF[char] || '').join('');
 			if (keys) typing.starts.push(typing.keys.length);
 			typing.keys += keys;
@@ -596,6 +598,9 @@ export const focusOf = (state, page = top(state)) => {
 	return {row, column, item: rows[row].items[column]};
 };
 
+// The next episode of a show is another one after each visit to the player.
+const followedId = (page, item) => (page.type !== 'title' && item.showId) || item.id;
+
 // Changes the library data and leaves the focus of every open page in its row and column.
 // Followed to another column are a mark, which can leave its place to "Play from the beginning", an episode, a season
 // and what a search found.
@@ -604,7 +609,7 @@ export const changeLibrary = (state, changes) => {
 	const pages = state.stack.includes(state.overview) ? state.stack : [...state.stack, state.overview];
 	const kept = pages.filter((page) => page?.columns && rowsOf(state, page).length > page.row).map((page) => {
 		const {row, item} = focusOf(state, page);
-		return {page, name: rowKey(page.rows, row), id: item.id};
+		return {page, name: rowKey(page.rows, row), id: followedId(page, item)};
 	});
 	// The season stays open when the episode to play is in another one now.
 	state.stack.filter((page) => page.type === 'title').forEach((page) => {
@@ -619,7 +624,7 @@ export const changeLibrary = (state, changes) => {
 		if (row < 0) return;
 		page.row = row;
 		if (page.type !== 'search' && !['season', 'episode'].includes(rows[row].kind) && id !== 'watched' && id !== 'favourite') return;
-		const column = rows[row].items.findIndex((item) => item.id === id);
+		const column = rows[row].items.findIndex((item) => followedId(page, item) === id);
 		if (column >= 0) page.columns[name] = column;
 	});
 };
@@ -670,7 +675,7 @@ export const createState = ({
 		now, channels, programs, movies, shows, anime, next, boxes, details, actors, follow, onePoster,
 		// true: RETURN at the top closes the app. false: it never does. Undefined: it asks first.
 		closeOnBack,
-		people: {}, others: {}, version: 0, message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
+		people: {}, others: {}, version: 0, turns: 0, news: [], message: '', exitAskedAt: 0, choice: null, sport: '', pick: null,
 		library: 'movies', filters: {movies: filter, shows: filter, anime: filter},
 		failed: {movies: false, shows: false, actors: false},
 		live: {group: 0, channel: 0, zone: 'grid', at: 0, from: 0, jump: 0}
@@ -681,16 +686,18 @@ export const createState = ({
 };
 
 const RUNTIME_PER_MIN = 600000000;
-// Takes the new user data by item id and says whether an item here has changed.
-export const changeUserData = (state, data) => {
+const applyUserData = (state, data) => {
 	let changed = false;
+	const turned = {};
 	const change = (item) => {
 		if (!data[item.id]) return item;
 		changed = true;
 		const raw = {...item.raw, UserData: {PlaybackPositionTicks: item.ticks, Played: item.played, ...item.raw?.UserData, ...data[item.id]}};
+		const progress = progressOf(raw.UserData, raw.RunTimeTicks || item.min * RUNTIME_PER_MIN);
+		turned[item.id] = progress.played !== item.played;
 		return {
 			...item,
-			...progressOf(raw.UserData, raw.RunTimeTicks || item.min * RUNTIME_PER_MIN),
+			...progress,
 			...('unplayed' in item ? {unplayed: raw.UserData.UnplayedItemCount || 0} : null),
 			raw
 		};
@@ -701,7 +708,9 @@ export const changeUserData = (state, data) => {
 		return all;
 	}, {});
 	const changes = {
-		movies: changeAll(state.movies), shows: changeAll(state.shows), anime: changeAll(state.anime), next: changeAll(state.next),
+		movies: changeAll(state.movies), shows: changeAll(state.shows), anime: changeAll(state.anime),
+		// A new mark on the show ends its next episode. A watched show that is watched again keeps it.
+		next: changeAll(state.next).filter(({showId}) => !turned[showId]),
 		others: changeEach(state.others, change),
 		details: changeEach(state.details, (details) => {
 			if (!details.play) return details;
@@ -712,6 +721,17 @@ export const changeUserData = (state, data) => {
 	};
 	if (changed) changeLibrary(state, changes);
 	return changed;
+};
+// Takes the new user data by item id and says whether an item here has changed.
+export const changeUserData = (state, data) => {
+	state.news.push({turn: ++state.turns, data});
+	return applyUserData(state, data);
+};
+// Takes the answer to a request that started at `turn`. User data that is newer than the request stays.
+export const takeAnswer = (state, turn, changes, data) => {
+	changeLibrary(state, changes);
+	if (data) state.news.push({turn, data});
+	state.news.filter((entry) => entry.turn >= turn).sort((a, b) => a.turn - b.turn).forEach((entry) => applyUserData(state, entry.data));
 };
 export const setUserData = (state, id, data) => changeUserData(state, {[id]: data});
 

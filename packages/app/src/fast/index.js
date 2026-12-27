@@ -4,7 +4,7 @@ import * as userDataSync from '../services/userDataSync';
 import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
 import {
-	FOLLOW, changeGuide, changeLibrary, changeUserData, createState, key, movieById, noGuide, sectionOf, setPerson, setUserData, top
+	FOLLOW, changeGuide, changeLibrary, changeUserData, createState, key, movieById, noGuide, sectionOf, setPerson, setUserData, takeAnswer, top
 } from './logic';
 import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession} from './session';
 import {afterFrame, createSpeed} from './speed';
@@ -75,10 +75,9 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	let closeApp = null;
 	// The last launch after which the server could not be asked about the account.
 	let unchecked = null;
-	// The loads that run now, by list, and the last answer that is shown, by title.
+	// The loads that run now, by list, and the turn of the last answer that is shown, by list or title.
 	const loads = {};
 	const shownTurns = {};
-	let turns = 0;
 
 	const onTile = (e) => {
 		tile = e.detail;
@@ -128,16 +127,27 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 	const loaders = {
 		movies: async () => ({movies: await loadMovies()}),
-		shows: async () => loadShows(),
+		shows: loadShows,
 		actors: async () => ({actors: await loadActors(atRest)})
 	};
 	const loadNow = async (name) => {
+		const turn = ++state.turns;
+		const take = (answer) => {
+			// An older answer never replaces a newer one.
+			if (turn < shownTurns[name]) return;
+			shownTurns[name] = turn;
+			takeAnswer(state, turn, answer);
+		};
 		try {
-			const answer = await loaders[name]();
+			const answer = await loaders[name](async (late) => {
+				await atRest();
+				take(late);
+				draw();
+			});
 			// A page that waits for the list gets it at once.
 			while (!isResting() && !listsOfPage().includes(name)) await wait(REST_CHECK_MS);
 			state.failed[name] = false;
-			changeLibrary(state, answer);
+			take(answer);
 		} catch (err) {
 			console.warn(`[fast] The ${name} did not load, trying again later:`, err);
 			state.failed[name] = true;
@@ -183,15 +193,13 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	};
 
 	const readTitle = async (id) => {
-		const turn = ++turns;
+		const turn = ++state.turns;
 		const isShow = movieById(state, id)?.series;
 		try {
 			const details = await (isShow ? loadShow(id) : loadDetails(id));
-			// An older answer never replaces a newer one.
 			if (turn < shownTurns[id]) return;
 			shownTurns[id] = turn;
-			changeLibrary(state, {details: {...state.details, [id]: details}});
-			if (details.raw?.UserData) setUserData(state, id, details.raw.UserData);
+			takeAnswer(state, turn, {details: {...state.details, [id]: details}}, details.raw?.UserData && {[id]: details.raw.UserData});
 			draw();
 		} catch (err) {
 			console.warn('[fast] The title did not load:', err);
@@ -199,8 +207,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		}
 	};
 	const openTitle = (id) => {
-		const details = state.details[id];
-		if (!details || details.play === null) readTitle(id);
+		// The episodes of a show can be new since the last visit.
+		if (!state.details[id] || movieById(state, id)?.series) readTitle(id);
 	};
 	const openPerson = async (id) => {
 		try {
@@ -216,7 +224,6 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		try {
 			await request;
 			if (before.Played === undefined || !movieById(state, id)?.series) return;
-			changeLibrary(state, {next: state.next.filter((episode) => episode.showId !== id)});
 			await readTitle(id);
 		} catch (err) {
 			console.warn('[fast] The server refused the mark:', err);

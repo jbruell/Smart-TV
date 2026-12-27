@@ -527,6 +527,26 @@ describe('speed', () => {
 		expect($$('[data-card]')).toEqual(cards);
 	});
 
+	test('the backdrop waits until a held key is released', async () => {
+		await begin();
+		await toMovies();
+		await settle(1000);
+		const before = $('[data-backdrop]').dataset.backdrop;
+		down('RIGHT');
+		await settle(460);
+		for (let i = 0; i < 4; i++) {
+			down('RIGHT');
+			await settle(108);
+		}
+		await settle(300);
+		expect($('[data-backdrop]').dataset.backdrop).toBe(before);
+
+		up('RIGHT');
+		await settle(300);
+		expect($('[data-backdrop]').dataset.backdrop).toContain(`/Items/${focused().dataset.card}/`);
+		expect($('[data-backdrop]').dataset.backdrop).not.toBe(before);
+	});
+
 	test('the backdrop follows once the focus rests', async () => {
 		await begin();
 		await toMovies();

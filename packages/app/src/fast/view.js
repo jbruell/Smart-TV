@@ -219,7 +219,7 @@ export const showConnecting = (root) => {
 	};
 };
 
-export const createView = (root) => {
+export const createView = (root, {isHeld = () => false} = {}) => {
 	root.setAttribute('data-fast', '');
 	setClass(root, 'fast-root');
 
@@ -377,6 +377,11 @@ export const createView = (root) => {
 		img.src = url;
 	};
 	const rest = () => {
+		// The TV pauses longer than REST_MS before it repeats a key, and a new picture would stop the next steps.
+		if (isHeld()) {
+			restTimer = setTimeout(rest, REST_MS);
+			return;
+		}
 		restTimer = null;
 		showBackdrop(wanted);
 		loadLogo(wanted.hero);

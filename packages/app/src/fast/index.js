@@ -101,7 +101,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		guideFailed = true;
 	}
 	stopWaiting();
-	const view = createView(root);
+	const view = createView(root, {isHeld: () => held !== null});
 	const speed = createSpeed(root);
 	const state = createState({now: Date.now(), ...guide, closeOnBack: closeOnBackOf(settings), ...choicesOf(settings)});
 

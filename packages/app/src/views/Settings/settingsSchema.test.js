@@ -478,3 +478,9 @@ describe('collections in the fast libraries', () => {
 		expect(defaultSettings).toMatchObject({fastCollections: 'one', groupItemsIntoCollections: false});
 	});
 });
+
+test('a Samsung set offers no loading animation, not even in the search', () => {
+	const found = (isTizen) => matchSettings(buildSettingsIndex(SETTINGS_SCHEMA, {...ctx, isTizen}, {resolve, spotlightIdOf}), 'loading animation').length;
+	expect(found(true)).toBe(0);
+	expect(found(false)).toBeGreaterThan(0);
+});

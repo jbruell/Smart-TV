@@ -1,7 +1,7 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
-	GRIDS, LETTERS, LIBRARIES, LINE_PAGES, PAGES, WINDOW_MS, barOf, baseOf, boardOf, bouquetOf, cellsOf, clock, columnOf, countOf, dayName,
-	eventFocus, filterOf, focusOf, hasAnime, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, overFocus, overRows,
+	DOT, GRIDS, LETTERS, LIBRARIES, LINE_PAGES, PAGES, WINDOW_MS, barOf, baseOf, boardOf, bouquetOf, cellsOf, clock, columnOf, countOf, dayName, duration,
+	eventFocus, filterOf, focusOf, hasAnime, joined, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, overFocus, overRows,
 	placeOf, programAt, rowsOf, sectionOf, selectedCell, selectedChannel, startLabel, titlesOf, top, viewsOf, windowFrom
 } from './logic';
 import football from './img/football.jpg';
@@ -117,7 +117,6 @@ const episodeUrl = ({id, raw, show}) => (has(raw, 'Primary')
 	? imageUrl(id, 'Primary', EPISODE_SIZE, raw?.ImageTags?.Primary)
 	: backdropUrl(show, EPISODE_SIZE));
 
-const duration = (min) => (min > 59 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
 const qualityOf = (width) => {
 	if (!width) return '';
 	if (width > 2500) return '4K';
@@ -144,8 +143,6 @@ const stateOf = (movie) => {
 // Specials are no season of their own here.
 const seasonCount = ({episodes = []} = {}) =>
 	episodes.map(({season}) => season).filter((season, i, all) => season && all.indexOf(season) === i).length;
-const DOT = '  ·  ';
-const joined = (facts) => facts.filter(Boolean).join(DOT);
 
 const timeOf = (seconds) => {
 	const all = Math.max(0, Math.floor(seconds || 0));
@@ -629,7 +626,7 @@ export const createOver = () => {
 		drawHint(hint, open === 'panel' ? [['OK', 'Choose'], ['RETURN', 'Close']] : [['OK', 'Play'], ['RETURN', 'Back']]);
 		return color;
 	};
-	const drawBar = ({channel, program, film}, {over, now}) => {
+	const drawBar = ({channel, program, film, loading}, {over, now}) => {
 		setFlag(bar, 'data-live-bar', !film);
 		setFlag(bar, 'data-film-bar', film);
 		setShown(logo, !film);
@@ -643,8 +640,20 @@ export const createOver = () => {
 			appendPicture(logo, channelLogo(channel), channel.Name);
 		}
 		setText(name, program ? program.title : channel.Name);
+		if (loading) bar.setAttribute('data-loading', 'live');
+		else bar.removeAttribute('data-loading');
+		bar.style.background = loading ? SCRIMS.plain((COLORS[program?.sport] || NEUTRAL)[0]) : '';
+		setClass(done.parentNode, loading ? 'fast-bar fast-moving' : 'fast-bar');
+		setShown(times, loading || Boolean(program));
+		if (loading) {
+			setText(line, joined(['Loading', program?.info, program && `until ${clock(program.end)}`]));
+			setText(from, '');
+			setText(until, '');
+			done.style.width = '';
+			drawHint(barHint, [[CHANNEL_KEYS, 'Channel'], ['RETURN', 'Leave']]);
+			return;
+		}
 		setText(line, program ? joined([leagueOf(program), program.info, channel.Name]) : 'No programme now');
-		setShown(times, Boolean(program));
 		if (program) {
 			setText(from, clock(program.start));
 			setText(until, clock(program.end));

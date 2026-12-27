@@ -1,9 +1,10 @@
-import {getPlatform} from '../../platform';
+import {getPlatform, isTizen} from '../../platform';
 import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import $L from '@enact/i18n/$L';
 
 import {isBlocked, isBlockedNow} from '../../services/blockedContentGate';
 import LoadingAnimationLayer from '../../components/LoadingAnimation';
+import {LoadingPage} from '../../components/TizenLoading';
 
 const PlatformPlayer = lazy(() =>
 	getPlatform() === 'tizen'
@@ -55,7 +56,7 @@ const Player = ({item, videoQueue, audioPlaylist, ...rest}) => {
 		shownRef.current = {...rest, item, videoQueue: strainedVideoQueue, audioPlaylist: strainedAudioPlaylist, askedItemId};
 	}
 
-	const waiting = (
+	const waiting = isTizen() ? <LoadingPage /> : (
 		<div style={WAITING_STYLE}>
 			<LoadingAnimationLayer dimmed label={$L('Loading Stream...')} />
 		</div>

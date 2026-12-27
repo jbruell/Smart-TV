@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState, memo} from 'react';
 import {Row, Column} from '@enact/ui/Layout';
 import {Panel, Header} from '@enact/sandstone/Panels';
-import Spinner from '@enact/sandstone/Spinner';
+import LoadingSpinner from '../../components/LoadingSpinner';
 import BodyText from '@enact/sandstone/BodyText';
 import Button from '@enact/sandstone/Button';
 import Image from '@enact/sandstone/Image';
@@ -694,7 +694,7 @@ const SeerrRequests = ({onSelectItem, onClose, initialTab = 'requests', backHand
 		}
 
 		if (loading) {
-			return <Spinner centered>{$L('Loading requests...')}</Spinner>;
+			return <LoadingSpinner message={$L('Loading requests...')} />;
 		}
 
 		if (error) {

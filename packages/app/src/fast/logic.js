@@ -431,6 +431,9 @@ export const parseEpisode = (raw) => ({
 
 const isStarted = (episode) => !episode.played && episode.ticks > 0;
 const seasonName = (season) => (season ? `Season ${season}` : 'Specials');
+export const DOT = '  ·  ';
+export const joined = (facts) => facts.filter(Boolean).join(DOT);
+export const duration = (min) => (min > 59 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
 export const placeOf = ({season, number}) => `${seasonName(season)}${number ? `, episode ${number}` : ''}`;
 
 export const pickEpisode = (episodes, nextUpId) => {
@@ -1522,8 +1525,11 @@ export const overFocus = (state, rows) => {
 // The bar tells about the channel or the film on the screen.
 export const barOf = (state) => {
 	const {over, now} = state;
-	if (over.list || over.busy || over.controls || over.failed || now >= over.barUntil) return null;
-	return over.live ? {channel: over.item, program: programAt(state.programs, over.item, now)} : {film: over.item};
+	const {loading} = over;
+	if (over.busy || over.failed) return null;
+	// While a channel loads, the bar is the loading screen, which also lies under a list.
+	if (loading ? !over.live : over.list || over.controls || now >= over.barUntil) return null;
+	return over.live ? {channel: over.item, program: programAt(state.programs, over.item, now), loading} : {film: over.item};
 };
 
 const openList = (state, list, pick = null) => {

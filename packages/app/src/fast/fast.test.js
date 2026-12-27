@@ -770,6 +770,36 @@ describe('over the player', () => {
 		expect($over('[data-live-bar]')).toBeNull();
 	});
 
+	test('a loading channel shows its loading screen until it plays, also under the list', async () => {
+		await beginLive({loading: true});
+		const bar = () => $over('[data-loading="live"]');
+		await settle(4000);
+		expect(bar().textContent.replace(/\s+/g, ' ')).toBe('Home 0 – Away 0Loading · until 21:54CH ▲▼ChannelRETURNLeave');
+		expect(bar().querySelector('.fast-over-logo img')).not.toBeNull();
+		expect(bar().textContent).not.toContain('20:24');
+		// jsdom keeps no gradient, so the writes are recorded.
+		const written = [];
+		Object.defineProperty(bar().style, 'background', {set: (value) => {
+			written.push(value);
+		}, get: () => ''});
+		change({});
+		expect(written.pop()).toContain('7,28,66');
+		expect(bar().querySelector('.fast-moving')).not.toBeNull();
+		await press('LEFT');
+		expect(list()).toBe('channels');
+		expect(bar()).not.toBeNull();
+		await press('RETURN');
+		change({failed: true});
+		expect(bar()).toBeNull();
+		change({failed: false, loading: false});
+		expect(bar()).toBeNull();
+		await press('OK');
+		const normal = $over('[data-live-bar]');
+		expect(normal.textContent).toContain('20:24');
+		expect(written.pop()).toBe('');
+		expect(normal.querySelector('.fast-moving')).toBeNull();
+	});
+
 	test('in a film the other keys stay with the player, and OK in the Now list starts the channel', async () => {
 		await beginFilm();
 		const names = ['CHUP', 'GREEN', 'YELLOW', 'BLUE', 'GUIDE', 'EXIT', '5'];

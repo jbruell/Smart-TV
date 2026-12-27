@@ -531,3 +531,14 @@ test('the fast start page is a Tizen setting that is on at first', () => {
 	expect(rows[0].when({isTizen: false})).toBe(false);
 	expect(defaultSettings.fastStart).toBe(true);
 });
+
+test('the wait for the sign-in is the loading page on Tizen and the spinner elsewhere', async () => {
+	signIn({isLoading: true});
+	mockTizen.on = true;
+	await mount();
+	expect(document.querySelector('[data-loading="page"]').textContent).toMatch(/^\d\d:\d\dLoading$/);
+	mockTizen.on = false;
+	await update();
+	expect(document.querySelector('[data-loading]')).toBeNull();
+	expect(screen.getByTestId('spinner')).not.toBeNull();
+});

@@ -8,6 +8,8 @@ import {
 import {keepScreenOn} from '../../services/video';
 import serverLogger from '../../services/serverLogger';
 import {KEYS} from '../../utils/keys';
+import {isTizen} from '../../platform';
+import {LoadingPlate, LoadingScreen} from '../../components/TizenLoading';
 import {formatPlaybackDuration} from '../../utils/playbackTimeLabels';
 import useRemotePlayerControls from '../Player/useRemotePlayerControls';
 import useHeldSeekStep from '../Player/useHeldSeekStep';
@@ -59,9 +61,10 @@ const YouTubePlayer = ({videoId, startSeconds = 0, seekStep = 10, onClose}) => {
 	const [stream, setStream] = useState(null);
 	const [error, setError] = useState(false);
 	const [loading, setLoading] = useState(true);
+	const [hasStarted, setHasStarted] = useState(false);
 	const [paused, setPaused] = useState(false);
 	const [time, setTime] = useState({position: startSeconds, duration: 0});
-	const [title, setTitle] = useState('');
+	const [details, setDetails] = useState({title: '', lengthSeconds: 0});
 	const [awake, setAwake] = useState(true);
 	const [poke, setPoke] = useState(0);
 	const {stepBy} = useHeldSeekStep(seekStep);
@@ -194,8 +197,8 @@ const YouTubePlayer = ({videoId, startSeconds = 0, seekStep = 10, onClose}) => {
 			if (found) setStream({...found, startTime: startSeconds});
 			else setError(true);
 		});
-		fetchVideoDetails(videoId).then((details) => {
-			if (!cancelled && details) setTitle(details.title || '');
+		fetchVideoDetails(videoId).then((found) => {
+			if (!cancelled && found) setDetails(found);
 		}).catch(noop);
 		return () => { cancelled = true; };
 	}, [videoId, startSeconds]);
@@ -300,6 +303,7 @@ const YouTubePlayer = ({videoId, startSeconds = 0, seekStep = 10, onClose}) => {
 	const handlePlaying = useCallback(() => {
 		streamControlsRef.current.notePlayed();
 		setLoading(false);
+		setHasStarted(true);
 		// The app can be hidden while the stream is still on its way.
 		if (document.hidden) {
 			videoRef.current.pause();
@@ -320,8 +324,15 @@ const YouTubePlayer = ({videoId, startSeconds = 0, seekStep = 10, onClose}) => {
 		streamControlsRef.current.startWatch();
 	}, []);
 	const handleWaiting = useCallback(() => setLoading(true), []);
-	const handleCanPlay = useCallback(() => setLoading(false), []);
+	const handleCanPlay = useCallback(() => {
+		setLoading(false);
+		setHasStarted(true);
+	}, []);
 	const handleError = useCallback(() => streamControlsRef.current.fail(), []);
+
+	const tizen = isTizen();
+	const {title} = details;
+	const starting = tizen && !hasStarted;
 
 	return (
 		<div className={css.player}>
@@ -349,7 +360,14 @@ const YouTubePlayer = ({videoId, startSeconds = 0, seekStep = 10, onClose}) => {
 					<div>{$L('Press BACK to close')}</div>
 				</div>
 			)}
-			{!error && (awake || loading || paused) && (
+			{!error && starting && (
+				<LoadingScreen
+					item={{Name: title, RunTimeTicks: details.lengthSeconds * TICKS_PER_SECOND}}
+					picture={`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`}
+				/>
+			)}
+			{!error && tizen && hasStarted && loading && <LoadingPlate label="Loading" />}
+			{!error && !starting && (awake || loading || paused) && (
 				<div className={css.osd} data-testid="youtube-osd" data-paused={paused ? 'true' : 'false'}>
 					{title && <div className={css.title}>{title}</div>}
 					<div className={css.status}>
@@ -357,7 +375,7 @@ const YouTubePlayer = ({videoId, startSeconds = 0, seekStep = 10, onClose}) => {
 							<path d={paused ? 'M6 5h4v14H6zM14 5h4v14h-4z' : 'M8 5v14l11-7z'} />
 						</svg>
 						<span>{formatPlaybackDuration(time.position)} / {formatPlaybackDuration(time.duration)}</span>
-						{loading && <span className={css.loading}>{$L('Loading...')}</span>}
+						{loading && !tizen && <span className={css.loading}>{$L('Loading...')}</span>}
 					</div>
 				</div>
 			)}

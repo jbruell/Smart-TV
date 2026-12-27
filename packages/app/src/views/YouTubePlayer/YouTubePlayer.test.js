@@ -259,10 +259,10 @@ test('closes once when the video ends', async () => {
 test('the OSD shows title, times and paused state and hides while playing', async () => {
 	jest.useFakeTimers();
 	const {video} = await mount();
-	expect(osd().textContent).toContain('A video');
 	act(() => jest.advanceTimersByTime(10000));
-	expect(osd()).not.toBeNull();
+	expect(osd()).toBeNull();
 	start(video);
+	expect(osd().textContent).toContain('A video');
 	set(video, {currentTime: 65, duration: 3723});
 	fireEvent.timeUpdate(video);
 	expect(osd().textContent).toContain('1:05 / 1:02:03');
@@ -495,4 +495,19 @@ test('a stream that resolves after unmount is never attached', async () => {
 	unmount();
 	await act(async () => resolve({url: 'master.m3u8'}));
 	expect(attachTrailerStream).not.toHaveBeenCalled();
+});
+
+test('a loading screen covers the start, a plate any later wait', async () => {
+	fetchVideoDetails.mockResolvedValue({title: 'A video', lengthSeconds: 240});
+	const {video} = await mount();
+	const loader = () => document.querySelector('[data-loading]');
+	expect(loader().dataset.loading).toBe('title');
+	expect(loader().textContent.replace(/\s+/g, ' ')).toContain('A videoLoading · 4 min');
+	expect(loader().querySelector('img').getAttribute('src')).toBe('https://i.ytimg.com/vi/vid/hqdefault.jpg');
+	expect(osd()).toBeNull();
+	start(video);
+	expect(loader()).toBeNull();
+	fireEvent.waiting(video);
+	expect(loader().dataset.loading).toBe('plate');
+	expect(osd().textContent).not.toContain('Loading...');
 });

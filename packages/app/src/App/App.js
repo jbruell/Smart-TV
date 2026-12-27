@@ -56,6 +56,7 @@ import Sidebar from '../components/Sidebar';
 import AccountModal from '../components/AccountModal';
 import ExitDialog from '../components/ExitDialog';
 import LoadingSpinner from '../components/LoadingSpinner';
+import {LoadingPage} from '../components/TizenLoading';
 import Screensaver from '../components/Screensaver';
 import SeasonalTheme from '../components/SeasonalTheme';
 import RemoteHelp from '../components/RemoteHelp';
@@ -179,11 +180,11 @@ const SMART_HUB_MS = 10 * 60000;
 let smartHubUpdatedAt = 0;
 let startTileRead = false;
 
-const PanelLoader = () => (
-	<div className={css.panelLoader}>
+const PageLoader = ({className = css.loading}) => (isTizen() ? <LoadingPage /> : (
+	<div className={className}>
 		<LoadingSpinner />
 	</div>
-);
+));
 
 // Home sits outside the panels so it can stay mounted under the other screens, with the same focus
 // rules its panel gave it.
@@ -2545,11 +2546,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	// pinCodeProtection reads as off until then and a protected profile would
 	// come up unlocked.
 	if (isLoading || !authChecked || !settingsLoaded) {
-		return (
-			<div className={css.loading}>
-				<LoadingSpinner />
-			</div>
-		);
+		return <PageLoader />;
 	}
 
 	if (timesUp) {
@@ -2566,11 +2563,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	}
 
 	if (isPinChecking) {
-		return (
-			<div className={css.loading}>
-				<LoadingSpinner />
-			</div>
-		);
+		return <PageLoader />;
 	}
 
 	if (isPinGateActive) {
@@ -2633,7 +2626,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	if (setupWizardActive) {
 		return (
 			<div className={css.app} {...props}>
-				<Suspense fallback={<div className={css.loading}><LoadingSpinner /></div>}>
+				<Suspense fallback={<PageLoader />}>
 					<SetupWizard onDone={handleSetupWizardDone} backHandlerRef={setupWizardBackRef} />
 				</Suspense>
 			</div>
@@ -2712,7 +2705,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 
 	return (
 		<div className={css.app} {...props}>
-			{rootHidden && atRoot && !overlayOpen && <div className={css.loading}><LoadingSpinner /></div>}
+			{rootHidden && atRoot && !overlayOpen && <PageLoader />}
 			{showNavBar && settings.navbarPosition === 'left' ? (
 				<Suspense fallback={null}>
 					<SideNav {...navProps} hideForTrailer={trailerHidesChrome} />
@@ -2723,7 +2716,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 				</Suspense>
 			) : null}
 			<ItemMenuProvider onPlay={handlePlayFromMenu} onOpenItem={handleSelectItem} backRef={itemMenuBackRef}>
-				<Suspense fallback={<PanelLoader />}>
+				<Suspense fallback={<PageLoader className={css.panelLoader} />}>
 					<Panels index={panelIndex} noCloseButton noAnimation>
 						<Panel>
 							<Login onLoggedIn={handleLoggedIn} backHandlerRef={backHandlerRef} />
@@ -2956,7 +2949,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 					</Panels>
 				</Suspense>
 				{/* Its own boundary, so a screen loading for the first time can't swap out music playing behind it. */}
-				<Suspense fallback={<PanelLoader />}>
+				<Suspense fallback={<PageLoader className={css.panelLoader} />}>
 					{playingItem && (panelIndex === PANELS.PLAYER || backgroundMusic) && (
 						<Player
 							item={playingItem}

@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState, memo} from 'react';
 import {Panel} from '@enact/sandstone/Panels';
-import Spinner from '@enact/sandstone/Spinner';
+import LoadingSpinner from '../../components/LoadingSpinner';
 import Spotlight from '@enact/spotlight';
 import Spottable from '@enact/spotlight/Spottable';
 import SpotlightContainerDecorator from '@enact/spotlight/SpotlightContainerDecorator';
@@ -370,7 +370,7 @@ const SeerrCollection = ({collectionId, onSelectItem, backHandlerRef, ...rest}) 
 				)}
 				<div className={css.scrim} />
 				<div className={css.content}>
-					{loading && <Spinner centered />}
+					{loading && <LoadingSpinner />}
 					{!loading && error && (
 						<div className={css.message}>{error}</div>
 					)}

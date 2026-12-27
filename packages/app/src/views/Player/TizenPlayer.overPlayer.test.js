@@ -41,7 +41,7 @@ jest.mock('../../services/jellyfinApi', () => ({
 }));
 jest.mock('../../services/connectionPool', () => ({getApiForItem: () => null}));
 jest.mock('../../services/subtitlePrefs', () => ({saveAudioPref: jest.fn(), saveSubtitlePref: jest.fn()}));
-jest.mock('../../services/serverLogger', () => ({__esModule: true, default: {playback: () => {}, playbackError: () => {}}}));
+jest.mock('../../services/serverLogger', () => ({__esModule: true, default: {playback: () => {}, playbackError: () => {}, warn: () => {}, LOG_CATEGORIES: {}}}));
 jest.mock('../../services/storage', () => ({getFromStorage: async () => null, saveToStorage: async () => {}}));
 jest.mock('../../services/deviceProfile', () => ({getDeviceCapabilities: async () => ({})}));
 jest.mock('./initialAudio', () => ({resolveSeriesAudio: async () => null, directPlayAudio: async (pick) => pick}));
@@ -494,4 +494,31 @@ test('a reopen that ends after the channel changed leaves the new one alone', as
 	await act(async () => prepared.resolve());
 	await settle(4000);
 	expect(mockPlayback.reportStart).toHaveBeenCalledTimes(started);
+});
+
+const loaders = () => Array.from(document.querySelectorAll('[data-loading]')).map((el) => el.dataset.loading);
+
+test('a film that loads has one title screen, and buffering during play one plate', async () => {
+	mockPlayback.getPlaybackInfo.mockReturnValue(new Promise(() => {}));
+	const view = await open();
+	expect(loaders()).toEqual(['title']);
+	view.unmount();
+	mockPlayback.getPlaybackInfo.mockResolvedValue(info);
+	await open();
+	expect(loaders()).toEqual([]);
+	await act(async () => listener().onbufferingstart());
+	await settle(100);
+	expect(loaders()).toEqual(['plate']);
+	await act(async () => listener().onbufferingcomplete());
+	await settle(100);
+	expect(loaders()).toEqual([]);
+});
+
+test('a live channel that loads is left to the fast page, and has its own screen without one', async () => {
+	mockPlayback.getPlaybackInfo.mockReturnValue(new Promise(() => {}));
+	const view = await open({item: channel});
+	expect(loaders()).toEqual([]);
+	view.unmount();
+	await open({item: channel, overPlayer: undefined});
+	expect(loaders()).toEqual(['title']);
 });

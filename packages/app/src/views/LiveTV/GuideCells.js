@@ -1,7 +1,7 @@
 import {memo, useCallback, useState} from 'react';
 import Spottable from '@enact/spotlight/Spottable';
 import Marquee, {MarqueeController} from '@enact/sandstone/Marquee';
-import Spinner from '@enact/sandstone/Spinner';
+import LoadingSpinner from '../../components/LoadingSpinner';
 
 import {rem} from '../../utils/rootScale';
 import {GUIDE_ICONS, GuideIcon, RecordingMark} from './GuideIcons';
@@ -55,7 +55,7 @@ export const ProgramCell = memo(({
 
 	let body;
 	if (loading) {
-		body = <div className={css.cellCentered}><Spinner size="small" className={css.cellSpinner} /></div>;
+		body = <div className={css.cellCentered}><LoadingSpinner size="small" className={css.cellSpinner} /></div>;
 	} else if (isGap) {
 		body = <div className={css.cellCentered}><span className={css.gapLabel}>{noProgramLabel}</span></div>;
 	} else {

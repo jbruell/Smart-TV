@@ -1,6 +1,7 @@
 @plate: #f7f6f2;
 @plate-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 @frame: 0 0 0 7px @plate;
+@font: 500 32px/1.25 'Samsung One', 'SamsungOne', 'Instrument Sans', Arial, sans-serif;
 
 .fast-cut() {
 	white-space: nowrap;
@@ -17,7 +18,7 @@
 	overflow: hidden;
 	background: #141417;
 	color: #fff;
-	font: 500 32px/1.25 'Samsung One', 'SamsungOne', 'Instrument Sans', Arial, sans-serif;
+	font: @font;
 	-webkit-user-select: none;
 	user-select: none;
 
@@ -1587,6 +1588,18 @@
 	}
 }
 
+// Over the whole player, but under the lists, the messages and the typed number.
+.fast-over-bar[data-loading] {
+	top: 0;
+	height: 1080px;
+	padding-top: 702px;
+	z-index: -1;
+
+	> .fast-hint {
+		top: 988px;
+	}
+}
+
 .fast-over-pause {
 	position: absolute;
 	left: 880px;
@@ -1617,4 +1630,129 @@
 	font: 500 26px/1.5 monospace;
 	white-space: pre;
 	background: rgba(0, 0, 0, 0.85);
+}
+
+// Loading: a short part of the line moves from end to end. The rules below `.fast-load` are also used by the app.
+.fast-bar.fast-moving {
+	position: relative;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 8px;
+	margin: 0;
+	background: rgba(255, 255, 255, 0.3);
+
+	> i {
+		width: 24%;
+		height: 8px;
+		animation: fast-moving 1.6s ease-in-out infinite alternate;
+	}
+}
+
+@keyframes fast-moving {
+	from {
+		transform: translateX(0);
+	}
+
+	to {
+		transform: translateX(317%);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.fast-bar.fast-moving > i {
+		animation: none;
+	}
+}
+
+.fast-load {
+	color: #fff;
+	font: @font;
+
+	* {
+		box-sizing: border-box;
+	}
+}
+
+.fast-load-screen {
+	position: fixed;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: linear-gradient(120deg, rgb(26, 26, 30), #141417);
+
+	> img,
+	> .fast-load-shade {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	> .fast-load-shade {
+		background: rgba(0, 0, 0, 0.35);
+	}
+}
+
+// Over the navigation bar, under the settings panel and the dialogs.
+.fast-load-page {
+	z-index: 1100;
+
+	> .fast-load-under {
+		position: absolute;
+		left: 404px;
+		top: 196px;
+		width: 460px;
+	}
+}
+
+.fast-load-plate {
+	position: absolute;
+	left: 50%;
+	top: 60px;
+	z-index: 1001;
+	width: 420px;
+	padding: 20px 34px 26px;
+	border-radius: 18px;
+	font-weight: 600;
+	text-align: center;
+	color: #1c1c1f;
+	background: @plate;
+	box-shadow: @plate-shadow;
+	transform: translateX(-50%);
+
+	> .fast-bar.fast-moving {
+		height: 6px;
+		margin-top: 14px;
+		background: rgba(0, 0, 0, 0.13);
+
+		> i {
+			height: 6px;
+			background: #1c1c1f;
+		}
+	}
+}
+
+.fast-load-line {
+	width: 300px;
+	font-size: 24px;
+	text-align: center;
+
+	> span {
+		display: block;
+		margin-bottom: 16px;
+	}
+}
+
+.fast-load-small {
+	width: 80px;
+}
+
+// A watch party's wait and countdown take the loading screen's place (WatchPartyLayer.js).
+.wp-starting [data-loading] {
+	display: none;
 }

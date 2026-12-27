@@ -80,7 +80,7 @@ import StillWatchingDialog from './StillWatchingDialog';
 import useBufferingAnimation from './useBufferingAnimation';
 import useLiveRecovery, {reopenLiveChannel} from './useLiveRecovery';
 import LiveFailedCard from './LiveFailedCard';
-import LoadingAnimationLayer from '../../components/LoadingAnimation';
+import {LoadingPlate, LoadingScreen} from '../../components/TizenLoading';
 import {
 	toSubtitleLanguage,
 	subtitleDownloadLanguages,
@@ -4065,7 +4065,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		return (
 			<div className={css.container}>
 				{channelCarousel}
-				<LoadingAnimationLayer dimmed label={$L('Loading Stream...')} />
+				{/* The fast page draws the start of a live channel itself. */}
+				{!(isLiveTV && overPlayer && !busy) && <LoadingScreen item={item} />}
 			</div>
 		);
 	}
@@ -4143,7 +4144,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			)}
 
 
-			{(reconnecting || reconnectingLabel || showBuffering) && <LoadingAnimationLayer label={reconnecting || reconnectingLabel || $L('Loading Stream...')} />}
+			{(reconnecting || reconnectingLabel || showBuffering) && <LoadingPlate label={reconnecting || reconnectingLabel || 'Loading'} />}
 
 			{isPaused && !hasFastBar && showsPauseDescription && !activeModal && !controlsVisible && (
 				<div className={css.pauseDescriptionOverlay}>

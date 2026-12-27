@@ -541,13 +541,14 @@ let pushTimer = null;
 let pendingPush = null;
 // Keys the viewer has changed that the server hasn't taken yet. A pull landing in
 // between would otherwise put the old value straight back.
-const unpushedKeys = new Set();
+// Each change has a number, so that a send only clears the change that it carried.
+const unpushedKeys = new Map();
+let lastMark = 0;
 
 let inFlightPush = null;
 
-// Bumped whenever the marks are thrown away. A send that lands after that leaves the marks
-// alone, since any mark there now belongs to a change it didn't carry.
-let markGeneration = 0;
+// Set by the mounted provider: takes keys out of the stored list of what the fast page has changed.
+let settleFastChanges = null;
 
 // Set while the login sync is resolving. A push sent in that window would carry
 // a fresh install's defaults for every key the viewer never touched and lay
@@ -565,12 +566,13 @@ const flushProfilePush = () => {
 	if (!pendingPush) return inFlightPush || Promise.resolve();
 	const {updated, serverUrl, token, profile} = pendingPush;
 	pendingPush = null;
-	const sent = [...unpushedKeys];
+	const sent = Array.from(unpushedKeys.keys());
+	const marks = new Map(unpushedKeys);
 	if (sent.length === 0) return inFlightPush || Promise.resolve();
-	const generation = markGeneration;
 	inFlightPush = saveMoonfinProfile(profile, localToProfile(updated, sent), serverUrl, token).then(() => {
-		if (generation !== markGeneration) return;
-		for (const key of sent) unpushedKeys.delete(key);
+		const taken = sent.filter((key) => unpushedKeys.get(key) === marks.get(key));
+		for (const key of taken) unpushedKeys.delete(key);
+		settleFastChanges?.(taken);
 	}).catch(e =>
 		console.warn(`[Settings] Failed to push the ${profile} profile:`, e.message)
 	);
@@ -579,7 +581,6 @@ const flushProfilePush = () => {
 
 const forgetUnpushedMarks = () => {
 	unpushedKeys.clear();
-	markGeneration += 1;
 };
 
 const dropQueuedPush = () => {
@@ -589,6 +590,7 @@ const dropQueuedPush = () => {
 	}
 	pendingPush = null;
 	forgetUnpushedMarks();
+	settleFastChanges?.(SYNCABLE_KEYS);
 };
 
 // A change still waiting on the debounce was made under the old profile, so it goes there
@@ -597,6 +599,7 @@ const dropQueuedPush = () => {
 const handPushesToNewProfile = () => {
 	flushProfilePush();
 	forgetUnpushedMarks();
+	settleFastChanges?.(SYNCABLE_KEYS);
 };
 
 // A screen about to reload can wait for the queued change to reach the server,
@@ -611,7 +614,7 @@ export const flushSettingsPush = (timeoutMs = 2000) => Promise.race([
 const queueProfilePush = (updated, credsRef, keys) => {
 	const profile = activeSyncProfile(updated.syncProfile);
 	if (pendingPush && pendingPush.profile !== profile) handPushesToNewProfile();
-	for (const key of keys) unpushedKeys.add(key);
+	for (const key of keys) unpushedKeys.set(key, ++lastMark);
 	// Before the first sync there is nowhere to send this, but the keys are still
 	// marked so the pull that follows leaves them alone.
 	if (!credsRef.current) return;
@@ -716,6 +719,22 @@ export function SettingsProvider({children}) {
 	useEffect(() => {
 		if (loaded) loading.finish();
 	}, [loaded, loading]);
+	// The fast page writes the same storage once this provider is gone.
+	const goneRef = useRef(false);
+	useEffect(() => {
+		goneRef.current = false;
+		settleFastChanges = (keys) => setSettings((prev) => {
+			const left = (prev.fastUnsynced || []).filter((key) => SYNCABLE_KEYS.includes(key) && !keys.includes(key));
+			if (left.length === (prev.fastUnsynced || []).length) return prev;
+			const updated = {...prev, fastUnsynced: left};
+			saveToStorage('settings', updated);
+			return updated;
+		});
+		return () => {
+			goneRef.current = true;
+			settleFastChanges = null;
+		};
+	}, []);
 
 	useEffect(() => {
 		Promise.all([getFromStorage('settings'), getFromStorage('auth')]).then(([stored, auth]) => {
@@ -1154,6 +1173,7 @@ export function SettingsProvider({children}) {
 			}
 
 			const serverData = await getMoonfinSettings(serverUrl, token);
+			if (goneRef.current) return 'error';
 			if (!serverData) {
 				setSettings((prev) => {
 					// Only a synced list can say the selected theme is gone. A missing
@@ -1267,20 +1287,20 @@ export function SettingsProvider({children}) {
 		// for that server's profile and would only hold this one's values back.
 		if (serverCredsRef.current?.serverUrl !== serverUrl) forgetUnpushedMarks();
 		serverCredsRef.current = {serverUrl, token};
+		await loading.done;
 		const key = normalizeServerKey(serverUrl);
 		if (!key || syncOnLoginRef.current[key]) return;
 		syncOnLoginRef.current[key] = true;
 		holdPushesForLoginSync = true;
 		try {
-			await loading.done;
-			const stored = await getFromStorage('settings');
-			if (stored?.fastUnsynced?.length) {
-				queueFastChanges(stored, serverCredsRef, settingsRef.current);
+			const {fastUnsynced} = settingsRef.current;
+			if (fastUnsynced?.length) {
+				settleFastChanges?.([]);
+				queueFastChanges(settingsRef.current, serverCredsRef, settingsRef.current);
 				await flushSettingsPush();
-				// What the server did not take is sent again at the next login.
-				if (!stored.fastUnsynced.some((name) => unpushedKeys.has(name))) updateSetting('fastUnsynced', []);
-				// A pull that already runs can still bring the old values, so they stay marked.
-				queueFastChanges(stored, serverCredsRef, settingsRef.current);
+				if (goneRef.current) return;
+				// A pull that already runs can still bring the old values, so the keys stay marked until they are sent once more.
+				queueFastChanges({...settingsRef.current, fastUnsynced}, serverCredsRef, settingsRef.current);
 			}
 			if (await isServerSyncInitialized(serverUrl)) {
 				if (settingsRef.current.useMoonfinPlugin) {

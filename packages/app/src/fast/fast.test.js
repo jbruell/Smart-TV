@@ -16,7 +16,7 @@ const mockSmartHub = {
 
 // The settings of the full app: what the TV stores, and the profile on the server with the calls it got.
 const mockStorage = {};
-const mockProfile = {values: {}, calls: [], answer: null};
+const mockProfile = {values: {}, calls: [], answer: null, pull: null};
 
 jest.mock('./session', () => mockSession);
 jest.mock('react/jsx-dev-runtime', () => {
@@ -36,6 +36,7 @@ jest.mock('../services/seerrApi', () => ({
 	getMoonfinThemes: async () => [],
 	getMoonfinSettings: async () => {
 		mockProfile.calls.push(['pull']);
+		await mockProfile.pull?.();
 		return {tv: mockProfile.values};
 	}
 }));
@@ -1694,20 +1695,24 @@ describe('the settings of the fast pages in the full app', () => {
 	const PUSH = ['push', 'tv', {subtitleMode: 'always', defaultSubtitleLanguage: 'deu'}];
 	const ALL = ['subtitleMode', 'subtitleLanguage', 'seekStep'];
 	// The full app asks at once, before the stored settings are read.
-	const mount = async (sync) => {
+	let context;
+	const mount = async (sync, ms = 5000) => {
 		mockProfile.calls = [];
+		mockProfile.pull = null;
 		mockProfile.values = {subtitleMode: 'flagged', defaultSubtitleLanguage: 'eng', themeMusicEnabled: true};
 		delete mockStorage.pluginSyncInitialized;
 		mockStorage.settings = JSON.stringify({seekStep: 20, subtitleMode: 'always', subtitleLanguage: 'deu', fastUnsynced: ALL});
 		const Probe = () => {
-			const context = useSettings();
+			context = useSettings();
 			useEffect(() => {
 				context[sync]('http://server', 'token');
 			}, []); // eslint-disable-line react-hooks/exhaustive-deps
 			return null;
 		};
-		render(<SettingsProvider><Probe /></SettingsProvider>);
-		await settle(5000);
+		const view = render(<SettingsProvider><Probe /></SettingsProvider>);
+		await settle(0);
+		await settle(ms);
+		return view;
 	};
 	const stored = () => JSON.parse(mockStorage.settings);
 	const CHOSEN = {seekStep: 20, subtitleMode: 'always', subtitleLanguage: 'deu', themeMusicEnabled: true};
@@ -1728,6 +1733,43 @@ describe('the settings of the fast pages in the full app', () => {
 	test('stay and are sent again at the next login when the server refuses them', async () => {
 		mockProfile.answer = () => Promise.reject(new Error('no'));
 		await mount('syncOnLogin');
-		expect(stored()).toMatchObject({...CHOSEN, fastUnsynced: ALL});
+		expect(stored()).toMatchObject({...CHOSEN, fastUnsynced: ['subtitleMode', 'subtitleLanguage']});
+	});
+
+	test('are done when the server takes them at the second try', async () => {
+		mockProfile.answer = jest.fn(() => Promise.resolve(true)).mockRejectedValueOnce(new Error('busy'));
+		await mount('syncOnLogin');
+		expect(stored()).toMatchObject({...CHOSEN, fastUnsynced: []});
+	});
+
+	test('a newer choice in the full app is the one that the server gets', async () => {
+		mockProfile.answer = () => new Promise((resolve) => { setTimeout(resolve, 1000); });
+		await mount('syncOnLogin', 300);
+		act(() => context.updateSetting('subtitleMode', 'none'));
+		await settle(10000);
+		const pushes = mockProfile.calls.filter(([name]) => name === 'push');
+		expect(pushes[pushes.length - 1][2]).toMatchObject({subtitleMode: 'none'});
+		expect(stored()).toMatchObject({subtitleMode: 'none', fastUnsynced: []});
+	});
+
+	test('a full app that is closed writes nothing more when its pull ends', async () => {
+		mockProfile.answer = () => true;
+		const waitForPull = new Promise((resolve) => { setTimeout(resolve, 3000); });
+		const mounting = mount('syncFromServer', 0);
+		mockProfile.pull = () => waitForPull;
+		const view = await mounting;
+		view.unmount();
+		mockStorage.settings = JSON.stringify({seekStep: 30});
+		await settle(5000);
+		expect(stored()).toEqual({seekStep: 30});
+	});
+
+	test('settings that cannot be read do not stop the login', async () => {
+		mockProfile.answer = () => true;
+		const read = JSON.parse;
+		jest.spyOn(JSON, 'parse').mockImplementationOnce(() => { throw new Error('no'); }).mockImplementation(read);
+		await mount('syncOnLogin');
+		expect(mockProfile.calls).toEqual([['pull']]);
+		expect(context.loaded).toBe(true);
 	});
 });

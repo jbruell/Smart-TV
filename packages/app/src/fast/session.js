@@ -45,7 +45,7 @@ export const restoreSession = async ({retry = false} = {}) => {
 	await initStorage();
 	await initDeviceId();
 	const stored = await getFromStorage('settings');
-	hadSettings = Boolean(stored);
+	hadSettings = hadSettings || Boolean(stored);
 	const settings = stored || {};
 	const result = (status, profile = null) => ({status, user: profile, settings});
 	const failed = result(retry ? 'app' : 'login');

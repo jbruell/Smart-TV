@@ -947,4 +947,27 @@ describe('the follow list', () => {
 		changeGuide(state, {programs: {...programs}});
 		expect(dueNotice(state)).toBeNull();
 	});
+
+	const noticesOf = (list, follow = [{v: 'Snooker', sp: 'Snooker', k: 'sport', p: 3}]) => {
+		const state = createState({now: NOW, channels: EVENT_CHANNELS, programs: {e0: list}, settings: {fastFollow: follow}});
+		const seen = [];
+		for (let min = 0; min <= 27 * 60; min++) {
+			state.now = NOW + min * MIN;
+			if (dueNotice(state)) seen.push(min);
+		}
+		return seen;
+	};
+	const cup = (from, to, name = 'Snooker: Cup') => event(name, from, to, {ChannelName: 'Eurosport 1'});
+
+	test('the later programmes and the replays of an event give no second notice on that day', () => {
+		expect(noticesOf([cup(10, 60), cup(60, 120), cup(180, 240), cup(24 * 60 + 30, 25 * 60)])).toEqual([10, 24 * 60 + 30]);
+		expect(noticesOf([cup(-60, 60), cup(60, 120)])).toEqual([]);
+		expect(noticesOf([cup(-60, 60), cup(60, 120, 'Live Snooker: Cup')])).toEqual([60]);
+	});
+
+	test('a broken entry is skipped', () => {
+		const good = {v: 'Snooker', sp: 'Snooker', k: 'sport', p: 3};
+		const state = createState({now: NOW, settings: {fastFollow: [null, {}, 'x', {...good, k: 'other'}, {...good, p: 9}, {...good, sp: undefined}, good]}});
+		expect(state.follow).toEqual([good]);
+	});
 });

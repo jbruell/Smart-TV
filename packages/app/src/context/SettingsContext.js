@@ -671,6 +671,15 @@ export function SettingsProvider({children}) {
 	const settingsRef = useRef(settings);
 	settingsRef.current = settings;
 	const syncOnLoginRef = useRef({});
+	// A sync before the stored settings are here would write the defaults over them.
+	const [loading] = useState(() => {
+		const wait = {};
+		wait.done = new Promise((resolve) => { wait.finish = resolve; });
+		return wait;
+	});
+	useEffect(() => {
+		if (loaded) loading.finish();
+	}, [loaded, loading]);
 
 	useEffect(() => {
 		Promise.all([getFromStorage('settings'), getFromStorage('auth')]).then(([stored, auth]) => {
@@ -1057,6 +1066,7 @@ export function SettingsProvider({children}) {
 	const pullFromServer = useCallback(async (serverUrl, token) => {
 		try {
 			serverCredsRef.current = {serverUrl, token};
+			await loading.done;
 
 			let adminDefaults = null;
 			let pluginAnswered = false;
@@ -1132,7 +1142,7 @@ export function SettingsProvider({children}) {
 					// would send Browse off to reload every row on every sync.
 					// A key the viewer has changed but the server hasn't taken yet keeps the
 					// local value, because what came back is the one they just replaced.
-					nextValues[key] = incoming === undefined || unpushedKeys.has(key) || sameSyncedValue(incoming, prev[key])
+					nextValues[key] = incoming === undefined || unpushedKeys.has(key) || prev.fastUnsynced?.includes(key) || sameSyncedValue(incoming, prev[key])
 						? prev[key]
 						: incoming;
 				}
@@ -1182,7 +1192,7 @@ export function SettingsProvider({children}) {
 			console.warn('[Settings] Server sync failed:', e.message);
 			return 'error';
 		}
-	}, []);
+	}, [loading]);
 
 	// More than one caller pulls at launch, so a pull already running for the same server and token is shared.
 	const syncFromServer = useMemo(() => sharePending((serverUrl, token) => `${serverUrl}|${token}`, pullFromServer), [pullFromServer]);
@@ -1207,6 +1217,7 @@ export function SettingsProvider({children}) {
 		syncOnLoginRef.current[key] = true;
 		holdPushesForLoginSync = true;
 		try {
+			await loading.done;
 			const stored = await getFromStorage('settings');
 			if (stored?.fastUnsynced?.length) {
 				queueFastChanges(stored, serverCredsRef, settingsRef.current);
@@ -1239,7 +1250,7 @@ export function SettingsProvider({children}) {
 			}
 			setInitialSyncSettled(true);
 		}
-	}, [syncFromServer, updateSetting]);
+	}, [loading, syncFromServer, updateSetting]);
 
 	return (
 		<SettingsContext.Provider value={{

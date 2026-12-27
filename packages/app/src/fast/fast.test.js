@@ -1,4 +1,5 @@
-import {act} from '@testing-library/react';
+import {useEffect} from 'react';
+import {act, render} from '@testing-library/react';
 
 const mockSession = {
 	restoreSession: jest.fn(), loadGuide: jest.fn(), loadMovies: jest.fn(), loadBoxes: jest.fn(), loadDetails: jest.fn(), loadPerson: jest.fn(),
@@ -13,7 +14,31 @@ const mockSmartHub = {
 	read: () => mockSmartHub.tile && window.dispatchEvent(new window.CustomEvent('moonfin:deepLink', {detail: mockSmartHub.tile}))
 };
 
+// The settings of the full app: what the TV stores, and the profile on the server with the calls it got.
+const mockStorage = {};
+const mockProfile = {values: {}, calls: [], answer: null};
+
 jest.mock('./session', () => mockSession);
+jest.mock('react/jsx-dev-runtime', () => {
+	const React = require('react');
+	return {jsxDEV: (type, props) => React.createElement(type, props)};
+});
+jest.mock('../services/storage', () => ({
+	getFromStorage: async (key) => mockStorage[key] && JSON.parse(mockStorage[key]),
+	saveToStorage: async (key, value) => { mockStorage[key] = JSON.stringify(value); }
+}));
+jest.mock('../services/seerrApi', () => ({
+	saveMoonfinProfile: async (name, profile) => {
+		mockProfile.calls.push(['push', name, profile]);
+		return mockProfile.answer();
+	},
+	moonfinPing: async () => ({installed: true}),
+	getMoonfinThemes: async () => [],
+	getMoonfinSettings: async () => {
+		mockProfile.calls.push(['pull']);
+		return {tv: mockProfile.values};
+	}
+}));
 jest.mock('../services/jellyfinApi', () => ({
 	api: mockApi, getServerUrl: () => 'http://server', reportCapabilities: () => {}
 }));
@@ -42,6 +67,7 @@ const {start} = require('./index');
 const {summary} = require('./speed');
 const {parseEpisode, parseMovie, parseProgram, pickEpisode} = require('./logic');
 const {paceArrowKeys} = require('../utils/keys');
+const {SettingsProvider, useSettings} = require('../context/SettingsContext');
 
 const CODES = {OK: 13, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, RETURN: 10009, EXIT: 10182, GUIDE: 458, INFO: 457, RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, CHUP: 427, CHDN: 428};
 const MIN = 60000;
@@ -1545,11 +1571,22 @@ describe('Settings', () => {
 		await press('0 0 OK');
 		expect(focused().textContent).toContain('Follow something new');
 		expect(follows()).toEqual(['team:Red Town', 'league:NHL', 'sport:Snooker', 'sport:Handball']);
-		expect($('.fast-list').textContent).toMatch(/Must see.*Interested.*If nothing else is on/);
 		expect(follow('team:Red Town').textContent).toContain('Live now: Red Town – Blue Town');
 		expect(follow('sport:Snooker').textContent).toContain('On TV: Snooker Cup');
 		expect(follow('sport:Handball').textContent).toContain('Next: 21:34, Home – Away');
 		expect(follow('league:NHL').textContent).toContain('Nothing in the guide for the next days');
+	});
+
+	test('the three levels keep their headings and their order on the page when an entry moves', async () => {
+		await beginWith({fastFollow: [RED_TEAM, SNOOKER, {v: 'Handball', sp: 'Handball', k: 'sport', p: 1}]});
+		const list = () => $('.fast-list').textContent;
+		await press('0 0 OK DOWN DOWN');
+		expect(focused()).toBe(follow('sport:Snooker'));
+		expect(list()).toMatch(/^\+Follow something new.*Must seeRed Town.*InterestedSnooker.*If nothing else is onHandball/);
+		await press('UP OK DOWN OK');
+		expect(list()).toMatch(/^\+Follow something new.*InterestedSnooker.*Red Town.*If nothing else is onHandball/);
+		expect(list()).not.toContain('Must see');
+		expect(follows()).toEqual(['sport:Snooker', 'team:Red Town', 'sport:Handball']);
 	});
 
 	test('a sport, a competition and a team can be followed, changed and removed, and Now follows at once', async () => {
@@ -1650,5 +1687,47 @@ describe('Settings', () => {
 		await beginWith(settings, guideOf(['Live PL: Red Town - Blue Town', from]));
 		await settle(60000);
 		expect($('[data-notice]')).toBeNull();
+	});
+});
+
+describe('the settings of the fast pages in the full app', () => {
+	const PUSH = ['push', 'tv', {subtitleMode: 'always', defaultSubtitleLanguage: 'deu'}];
+	const ALL = ['subtitleMode', 'subtitleLanguage', 'seekStep'];
+	// The full app asks at once, before the stored settings are read.
+	const mount = async (sync) => {
+		mockProfile.calls = [];
+		mockProfile.values = {subtitleMode: 'flagged', defaultSubtitleLanguage: 'eng', themeMusicEnabled: true};
+		delete mockStorage.pluginSyncInitialized;
+		mockStorage.settings = JSON.stringify({seekStep: 20, subtitleMode: 'always', subtitleLanguage: 'deu', fastUnsynced: ALL});
+		const Probe = () => {
+			const context = useSettings();
+			useEffect(() => {
+				context[sync]('http://server', 'token');
+			}, []); // eslint-disable-line react-hooks/exhaustive-deps
+			return null;
+		};
+		render(<SettingsProvider><Probe /></SettingsProvider>);
+		await settle(5000);
+	};
+	const stored = () => JSON.parse(mockStorage.settings);
+	const CHOSEN = {seekStep: 20, subtitleMode: 'always', subtitleLanguage: 'deu', themeMusicEnabled: true};
+
+	test('stay when another part of the app pulls the profile first', async () => {
+		await mount('syncFromServer');
+		expect(mockProfile.calls).toEqual([['pull']]);
+		expect(stored()).toMatchObject({...CHOSEN, fastUnsynced: ALL});
+	});
+
+	test('go to the server before the login pulls its profile, which does not change them', async () => {
+		mockProfile.answer = () => true;
+		await mount('syncOnLogin');
+		expect(mockProfile.calls.slice(0, 2)).toEqual([PUSH, ['pull']]);
+		expect(stored()).toMatchObject({...CHOSEN, fastUnsynced: []});
+	});
+
+	test('stay and are sent again at the next login when the server refuses them', async () => {
+		mockProfile.answer = () => Promise.reject(new Error('no'));
+		await mount('syncOnLogin');
+		expect(stored()).toMatchObject({...CHOSEN, fastUnsynced: ALL});
 	});
 });

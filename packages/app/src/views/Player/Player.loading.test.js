@@ -28,3 +28,11 @@ test('the wait for the item is the loading page on Tizen and the old layer elsew
 	expect(document.querySelector('[data-loading]')).toBeNull();
 	expect(view.container.textContent).toContain('Loading Stream...');
 });
+
+test('the start screen of a launch stands in while the item is checked', () => {
+	mockTizen.on = true;
+	const screen = document.createElement('div');
+	render(<Player item={{Id: 'm'}} launch={{screen}} />);
+	expect(screen.isConnected).toBe(true);
+	expect(document.querySelector('[data-loading]')).toBeNull();
+});

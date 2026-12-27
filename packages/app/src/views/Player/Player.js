@@ -56,7 +56,7 @@ const Player = ({item, videoQueue, audioPlaylist, ...rest}) => {
 		shownRef.current = {...rest, item, videoQueue: strainedVideoQueue, audioPlaylist: strainedAudioPlaylist, askedItemId};
 	}
 
-	const waiting = isTizen() ? <LoadingPage /> : (
+	const waiting = isTizen() ? <LoadingPage launch={rest.launch} /> : (
 		<div style={WAITING_STYLE}>
 			<LoadingAnimationLayer dimmed label={$L('Loading Stream...')} />
 		</div>

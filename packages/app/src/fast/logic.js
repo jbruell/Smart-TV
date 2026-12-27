@@ -436,6 +436,14 @@ export const joined = (facts) => facts.filter(Boolean).join(DOT);
 export const duration = (min) => (min > 59 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
 export const placeOf = ({season, number}) => `${seasonName(season)}${number ? `, episode ${number}` : ''}`;
 
+// For a film or an episode as the server sends it.
+export const filmTitle = (film) => (film.Type === 'Episode' && film.SeriesName) || film.Name || '';
+export const filmLine = (film) => {
+	if (film.Type === 'Episode') return `${placeOf({season: film.ParentIndexNumber ?? 1, number: film.IndexNumber})}: ${film.Name}`;
+	const min = Math.floor((film.RunTimeTicks || 0) / 600000000);
+	return joined([film.ProductionYear && String(film.ProductionYear), min && duration(min)]);
+};
+
 export const pickEpisode = (episodes, nextUpId) => {
 	const regular = episodes.filter((episode) => episode.season);
 	const list = regular.length ? regular : episodes;

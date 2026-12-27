@@ -542,3 +542,17 @@ test('the wait for the sign-in is the loading page on Tizen and the spinner else
 	expect(document.querySelector('[data-loading]')).toBeNull();
 	expect(screen.getByTestId('spinner')).not.toBeNull();
 });
+
+test('the start screen of a launch stands in for the loading page, but not for the PIN gate', async () => {
+	mockTizen.on = true;
+	const screenOfLaunch = document.createElement('div');
+	screenOfLaunch.setAttribute('data-loading', 'live');
+	signIn({isLoading: true});
+	await mount({...TUNE, screen: screenOfLaunch});
+	expect(screenOfLaunch.isConnected).toBe(true);
+	expect(document.querySelector('[data-loading="page"]')).toBeNull();
+	signIn();
+	mockGates.pinEnabled = true;
+	await update({...TUNE, screen: screenOfLaunch});
+	expect(screenOfLaunch.isConnected).toBe(false);
+});

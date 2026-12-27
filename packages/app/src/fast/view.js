@@ -1,7 +1,7 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
 	DOT, GRIDS, LETTERS, LIBRARIES, LINE_PAGES, PAGES, WINDOW_MS, barOf, baseOf, boardOf, bouquetOf, cellsOf, clock, columnOf, countOf, dayName, duration,
-	eventFocus, filterOf, focusOf, hasAnime, joined, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, overFocus, overRows,
+	eventFocus, filmLine, filmTitle, filterOf, focusOf, hasAnime, joined, jumpIndex, jumps, minutesLeft, movieById, noGuide, noticeText, openSeason, overFocus, overRows,
 	placeOf, programAt, rowsOf, sectionOf, selectedCell, selectedChannel, startLabel, titlesOf, top, viewsOf, windowFrom
 } from './logic';
 import football from './img/football.jpg';
@@ -523,6 +523,100 @@ const buildChannelRow = ({id, channel, program}) => {
 	return {el, done: bar && create(bar, '', 'i')};
 };
 
+// The bar at the foot of the player: what plays, or what starts.
+const createBar = () => {
+	const bar = create(null, 'fast-over-bar');
+	const logo = create(bar, 'fast-over-logo');
+	const name = create(bar, 'fast-over-title');
+	const line = create(bar, 'fast-over-line');
+	const times = create(bar, 'fast-over-times');
+	const from = create(times, '', 'span');
+	const done = create(create(times, 'fast-bar', 'span'), '', 'i');
+	const until = create(times, '', 'span');
+	const barHint = create(bar, 'fast-hint');
+	let logoOf = null;
+
+	const drawTimes = ({seconds, length}) => {
+		setText(from, timeOf(seconds));
+		setText(until, timeOf(length));
+		const width = `${length ? Math.min(100, seconds / length * 100).toFixed(2) : 0}%`;
+		if (done.style.width !== width) done.style.width = width;
+	};
+	const draw = ({channel, program, film, loading}, {over, now}) => {
+		setFlag(bar, 'data-live-bar', !film);
+		setFlag(bar, 'data-film-bar', film && !loading);
+		// A film that starts keeps the empty space, so its title stays where it is.
+		setShown(logo, !film || loading);
+		if (!film && logoOf !== channel.Id) {
+			logoOf = channel.Id;
+			logo.textContent = '';
+			appendPicture(logo, channelLogo(channel), channel.Name);
+		}
+		if (film) setText(name, filmTitle(film));
+		else setText(name, program ? program.title : channel.Name);
+		if (loading && !film) bar.setAttribute('data-loading', 'live');
+		else bar.removeAttribute('data-loading');
+		bar.style.background = loading && !film ? SCRIMS.plain((COLORS[program?.sport] || NEUTRAL)[0]) : '';
+		setClass(done.parentNode, loading ? 'fast-bar fast-moving' : 'fast-bar');
+		setShown(times, Boolean(film || loading || program));
+		if (loading) {
+			setText(line, joined(['Loading', ...(film ? [filmLine(film)] : [program?.info, program && `until ${clock(program.end)}`])]));
+			setText(from, '');
+			setText(until, '');
+			done.style.width = '';
+			drawHint(barHint, [!film && [CHANNEL_KEYS, 'Channel'], ['RETURN', 'Leave']]);
+		} else if (film) {
+			setText(line, filmLine(film));
+			drawTimes(over);
+			drawHint(barHint, [
+				['OK', over.paused ? 'Play' : 'Pause'], ['◀ ▶', `Skip ${over.seekStep} s`],
+				['▼', over.isEpisode ? 'Episodes, subtitles' : 'Subtitles, audio'], ['RED', 'Now'], ['RETURN', 'Leave']
+			]);
+		} else {
+			setText(line, program ? joined([leagueOf(program), program.info, channel.Name]) : 'No programme now');
+			if (program) {
+				setText(from, clock(program.start));
+				setText(until, clock(program.end));
+				done.style.width = doneOf(program, now);
+			}
+			drawHint(barHint, [
+				['OK', over.paused ? 'Play' : 'Pause'], [CHANNEL_KEYS, 'Channel'], ['◀', 'Channel list'], ['▼', 'Subtitles, audio'],
+				['RED', 'Now'], ['RETURN', 'Leave']
+			]);
+		}
+	};
+	return {el: bar, draw, drawTimes};
+};
+
+// The same picture as on the title page, so it comes from the cache.
+const startPicture = (item) => (item.BackdropImageTags?.length
+	? backdropUrl({id: item.Id, raw: item})
+	: backdropUrl({id: item.ParentBackdropItemId, raw: {BackdropImageTags: item.ParentBackdropImageTags || []}}));
+
+// What shows from the key that starts a channel or a film until its player is there.
+export const createStartScreen = (parent, {channel, item}, state) => {
+	const screen = create(parent, 'fast-load fast-load-screen fast-start');
+	const bar = createBar();
+	if (channel) bar.draw({channel, program: programAt(state.programs, channel, state.now), loading: true}, state);
+	else {
+		screen.setAttribute('data-loading', 'title');
+		const url = startPicture(item);
+		if (url) {
+			const img = create(screen, '', 'img');
+			const shade = create(screen, 'fast-load-shade');
+			img.alt = '';
+			img.onerror = () => {
+				screen.removeChild(img);
+				screen.removeChild(shade);
+			};
+			img.src = url;
+		}
+		bar.draw({film: item, loading: true}, state);
+	}
+	screen.appendChild(bar.el);
+	return screen;
+};
+
 // The lists, the bar and the messages over the player. The video lies behind the page, so what is not shown is not in it.
 export const createOver = () => {
 	const layer = create(document.body, 'fast-root fast-over');
@@ -544,16 +638,7 @@ export const createOver = () => {
 	const hint = create(panel, 'fast-hint');
 	let shade = null;
 
-	const bar = create(null, 'fast-over-bar');
-	const logo = create(bar, 'fast-over-logo');
-	const name = create(bar, 'fast-over-title');
-	const line = create(bar, 'fast-over-line');
-	const times = create(bar, 'fast-over-times');
-	const from = create(times, '', 'span');
-	const done = create(create(times, 'fast-bar', 'span'), '', 'i');
-	const until = create(times, '', 'span');
-	const barHint = create(bar, 'fast-hint');
-	let logoOf = null;
+	const bar = createBar();
 
 	const pause = create(null, 'fast-over-pause');
 	setCount(pause, 2, (parent) => create(parent, '', 'i'));
@@ -593,26 +678,6 @@ export const createOver = () => {
 		drawHint(hint, [['OK', 'Watch'], [CHANNEL_KEYS, 'Bouquet'], ['RETURN', 'Close']]);
 		return color;
 	};
-	const drawTimes = ({seconds, length}) => {
-		setText(from, timeOf(seconds));
-		setText(until, timeOf(length));
-		const width = `${length ? Math.min(100, seconds / length * 100).toFixed(2) : 0}%`;
-		if (done.style.width !== width) done.style.width = width;
-	};
-	const drawFilm = (film, over) => {
-		const episode = film.Type === 'Episode';
-		const min = Math.floor((film.RunTimeTicks || 0) / 600000000);
-		setText(name, (episode && film.SeriesName) || film.Name || '');
-		setText(line, episode
-			? `${placeOf({season: film.ParentIndexNumber ?? 1, number: film.IndexNumber})}: ${film.Name}`
-			: joined([film.ProductionYear && String(film.ProductionYear), min && duration(min)]));
-		setShown(times, true);
-		drawTimes(over);
-		drawHint(barHint, [
-			['OK', over.paused ? 'Play' : 'Pause'], ['◀ ▶', `Skip ${over.seekStep} s`],
-			['▼', over.isEpisode ? 'Episodes, subtitles' : 'Subtitles, audio'], ['RED', 'Now'], ['RETURN', 'Leave']
-		]);
-	};
 	const drawMenu = (state, rows, at) => {
 		const {list: open, episodes, episodesFailed} = state.over;
 		let missing = '';
@@ -626,45 +691,6 @@ export const createOver = () => {
 		drawHint(hint, open === 'panel' ? [['OK', 'Choose'], ['RETURN', 'Close']] : [['OK', 'Play'], ['RETURN', 'Back']]);
 		return color;
 	};
-	const drawBar = ({channel, program, film, loading}, {over, now}) => {
-		setFlag(bar, 'data-live-bar', !film);
-		setFlag(bar, 'data-film-bar', film);
-		setShown(logo, !film);
-		if (film) {
-			drawFilm(film, over);
-			return;
-		}
-		if (logoOf !== channel.Id) {
-			logoOf = channel.Id;
-			logo.textContent = '';
-			appendPicture(logo, channelLogo(channel), channel.Name);
-		}
-		setText(name, program ? program.title : channel.Name);
-		if (loading) bar.setAttribute('data-loading', 'live');
-		else bar.removeAttribute('data-loading');
-		bar.style.background = loading ? SCRIMS.plain((COLORS[program?.sport] || NEUTRAL)[0]) : '';
-		setClass(done.parentNode, loading ? 'fast-bar fast-moving' : 'fast-bar');
-		setShown(times, loading || Boolean(program));
-		if (loading) {
-			setText(line, joined(['Loading', program?.info, program && `until ${clock(program.end)}`]));
-			setText(from, '');
-			setText(until, '');
-			done.style.width = '';
-			drawHint(barHint, [[CHANNEL_KEYS, 'Channel'], ['RETURN', 'Leave']]);
-			return;
-		}
-		setText(line, program ? joined([leagueOf(program), program.info, channel.Name]) : 'No programme now');
-		if (program) {
-			setText(from, clock(program.start));
-			setText(until, clock(program.end));
-			done.style.width = doneOf(program, now);
-		}
-		drawHint(barHint, [
-			['OK', over.paused ? 'Play' : 'Pause'], [CHANNEL_KEYS, 'Channel'], ['◀', 'Channel list'], ['▼', 'Subtitles, audio'],
-			['RED', 'Now'], ['RETURN', 'Leave']
-		]);
-	};
-
 	return {
 		draw: (state) => {
 			const {over} = state;
@@ -682,8 +708,8 @@ export const createOver = () => {
 				if (shade !== color) panel.style.background = `rgba(${shade = color},.96)`;
 			}
 			const shown = barOf(state);
-			attach(bar, Boolean(shown));
-			if (shown) drawBar(shown, state);
+			attach(bar.el, Boolean(shown));
+			if (shown) bar.draw(shown, state);
 			attach(pause, Boolean(over.paused && !over.list && !over.busy && !over.controls));
 			attach(number, Boolean(over.typed));
 			if (over.typed) setText(number, `Channel ${over.typed}`);
@@ -692,7 +718,7 @@ export const createOver = () => {
 		message,
 		// Called twice a second, so it writes only the times of a film bar that is in the page.
 		moved: (video) => {
-			if (bar.parentNode && !video.live) drawTimes(video);
+			if (bar.el.parentNode && !video.live) bar.drawTimes(video);
 		},
 		destroy: () => {
 			message('');

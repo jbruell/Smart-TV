@@ -142,7 +142,12 @@ const focused = () => {
 	expect(all).toHaveLength(1);
 	return all[0];
 };
-const launches = () => openApp.mock.calls.map(([options]) => options?.launch);
+// Without the start screen, which has tests of its own.
+const launches = () => openApp.mock.calls.map(([options]) => {
+	const launch = {...options?.launch};
+	delete launch.screen;
+	return launch;
+});
 const leaveApp = async () => {
 	openApp.mock.calls[openApp.mock.calls.length - 1][0].onExit();
 	await settle(20);
@@ -798,6 +803,22 @@ describe('over the player', () => {
 		expect(normal.textContent).toContain('20:24');
 		expect(written.pop()).toBe('');
 		expect(normal.querySelector('.fast-moving')).toBeNull();
+	});
+
+	test('a loading channel without a programme is neutral and names only the channel', async () => {
+		await beginLive();
+		change({item: numbered[61], loading: true, failed: true});
+		// jsdom keeps no gradient, so the writes are recorded.
+		const written = [];
+		change({failed: false});
+		const bar = $over('[data-loading="live"]');
+		Object.defineProperty(bar.style, 'background', {set: (value) => {
+			written.push(value);
+		}, get: () => ''});
+		change({});
+		expect(written.pop()).toContain('26,26,30');
+		expect(bar.querySelector('.fast-over-title').textContent).toBe('Channel 61');
+		expect(bar.querySelector('.fast-over-line').textContent).toBe('Loading');
 	});
 
 	test('in a film the other keys stay with the player, and OK in the Now list starts the channel', async () => {
@@ -2392,5 +2413,46 @@ describe('the settings of the fast pages in the full app', () => {
 		await mount('syncOnLogin');
 		expect(mockProfile.calls).toEqual([['pull']]);
 		expect(context.loaded).toBe(true);
+	});
+});
+
+describe('the start screen', () => {
+	const starts = () => Array.from(document.querySelectorAll('[data-loading]'));
+	const film = () => Array.from(root.querySelectorAll('[data-loading="title"]'));
+
+	test('OK on a channel puts its screen up before the app is there, and the player takes it down', async () => {
+		let answer;
+		openApp.mockImplementation(() => new Promise((resolve) => {
+			answer = resolve;
+		}));
+		await beginSport();
+		await press('OK');
+		const {launch, overPlayer} = openApp.mock.calls[0][0];
+		expect(starts()).toEqual([launch.screen.querySelector('[data-loading="live"]')]);
+		expect(launch.screen.textContent).toContain('Home 0 – Away 0');
+		expect($('[data-message]').textContent).toBe('');
+		const stop = overPlayer.attach({state: () => ({item: launch.channel, isLiveTV: true})});
+		expect(launch.screen).toBeNull();
+		expect(film()).toEqual([]);
+		stop();
+		answer(unmount);
+	});
+
+	test('Play on a film shows its title, and a failed open takes it down', async () => {
+		let fail;
+		openApp.mockImplementation(() => new Promise((resolve, reject) => {
+			fail = reject;
+		}));
+		await begin();
+		await press('YELLOW OK OK');
+		const {launch} = openApp.mock.calls[0][0];
+		const {screen} = launch;
+		expect(film()).toEqual([screen]);
+		expect(screen.textContent).toContain('Loading');
+		expect(screen.querySelector('.fast-over-title').textContent).toBe(launch.item.Name);
+		expect(screen.querySelector('img').getAttribute('src')).toContain('/Images/Backdrop?maxWidth=1280&quality=70');
+		await act(async () => fail(new Error('no')));
+		expect(screen.isConnected).toBe(false);
+		expect(launch.screen).toBeNull();
 	});
 });

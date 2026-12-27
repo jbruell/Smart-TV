@@ -9,7 +9,7 @@ import {
 } from './logic';
 import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession, saveSettings} from './session';
 import {afterFrame, createSpeed} from './speed';
-import {createOver, createView, showConnecting} from './view';
+import {createOver, createStartScreen, createView, showConnecting} from './view';
 
 const HOUR = 60 * 60000;
 const FIRST_GUIDE = 4 * HOUR;
@@ -70,6 +70,8 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 	let taken = null;
 	let barTimer = null;
 	let numberTimer = null;
+	// The last launch that got a start screen.
+	let started = null;
 	let shownError = null;
 	let stopListening = [];
 	// The Smart Hub tile that still has to open, and the way to close the full app for it.
@@ -346,8 +348,14 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		over.destroy();
 		over = null;
 	};
+	// The player is there, or the app is gone.
+	const dropStartScreen = () => {
+		started?.screen?.remove();
+		if (started) started.screen = null;
+	};
 	const overPlayer = {
 		attach: (attached) => {
+			dropStartScreen();
 			detach();
 			player = attached;
 			over = createOver();
@@ -469,7 +477,10 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		away = true;
 		carried = held !== null;
 		state.bouquet = state.lineups.find(({channels}) => channels === launch.lineup)?.name;
-		view.message('Opening', true);
+		if (launch.type === 'channel' || launch.type === 'play') {
+			started = launch;
+			launch.screen = createStartScreen(root, launch, state);
+		} else view.message('Opening', true);
 		await new Promise(afterFrame);
 		await saved();
 		unlisten();
@@ -479,6 +490,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			if (left) return;
 			left = true;
 			closeApp = null;
+			dropStartScreen();
 			show();
 			if (tile) openTile(); // eslint-disable-line no-use-before-define
 			else checkAfterApp(launch).catch((err) => console.warn('[fast] The check after the app failed:', err));
@@ -488,6 +500,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		} catch (err) {
 			console.error('[fast] The full app did not open:', err);
 			left = true;
+			dropStartScreen();
 			show();
 			view.message('That did not open. Try again.');
 			return;

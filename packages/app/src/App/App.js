@@ -180,7 +180,7 @@ const SMART_HUB_MS = 10 * 60000;
 let smartHubUpdatedAt = 0;
 let startTileRead = false;
 
-const PageLoader = ({className = css.loading}) => (isTizen() ? <LoadingPage /> : (
+const PageLoader = ({launch, className = css.loading}) => (isTizen() ? <LoadingPage launch={launch} /> : (
 	<div className={className}>
 		<LoadingSpinner />
 	</div>
@@ -2546,7 +2546,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	// pinCodeProtection reads as off until then and a protected profile would
 	// come up unlocked.
 	if (isLoading || !authChecked || !settingsLoaded) {
-		return <PageLoader />;
+		return <PageLoader launch={launch} />;
 	}
 
 	if (timesUp) {
@@ -2563,7 +2563,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	}
 
 	if (isPinChecking) {
-		return <PageLoader />;
+		return <PageLoader launch={launch} />;
 	}
 
 	if (isPinGateActive) {
@@ -2626,7 +2626,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 	if (setupWizardActive) {
 		return (
 			<div className={css.app} {...props}>
-				<Suspense fallback={<PageLoader />}>
+				<Suspense fallback={<PageLoader launch={launch} />}>
 					<SetupWizard onDone={handleSetupWizardDone} backHandlerRef={setupWizardBackRef} />
 				</Suspense>
 			</div>
@@ -2705,7 +2705,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 
 	return (
 		<div className={css.app} {...props}>
-			{rootHidden && atRoot && !overlayOpen && <PageLoader />}
+			{rootHidden && atRoot && !overlayOpen && <PageLoader launch={launch} />}
 			{showNavBar && settings.navbarPosition === 'left' ? (
 				<Suspense fallback={null}>
 					<SideNav {...navProps} hideForTrailer={trailerHidesChrome} />
@@ -2716,7 +2716,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 				</Suspense>
 			) : null}
 			<ItemMenuProvider onPlay={handlePlayFromMenu} onOpenItem={handleSelectItem} backRef={itemMenuBackRef}>
-				<Suspense fallback={<PageLoader className={css.panelLoader} />}>
+				<Suspense fallback={<PageLoader launch={launch} className={css.panelLoader} />}>
 					<Panels index={panelIndex} noCloseButton noAnimation>
 						<Panel>
 							<Login onLoggedIn={handleLoggedIn} backHandlerRef={backHandlerRef} />
@@ -2949,7 +2949,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 					</Panels>
 				</Suspense>
 				{/* Its own boundary, so a screen loading for the first time can't swap out music playing behind it. */}
-				<Suspense fallback={<PageLoader className={css.panelLoader} />}>
+				<Suspense fallback={<PageLoader launch={launch} className={css.panelLoader} />}>
 					{playingItem && (panelIndex === PANELS.PLAYER || backgroundMusic) && (
 						<Player
 							item={playingItem}
@@ -2976,6 +2976,7 @@ const AppContent = ({launch, onExit, overPlayer, ...props}) => {
 							onSelectPerson={handleSelectPersonFromPlayer}
 							onPausedChange={setIsPlayerPaused}
 							overPlayer={playerCovered || !channelAllowed() ? null : overPlayer}
+							launch={launch}
 						/>
 					)}
 					{panelIndex === PANELS.YOUTUBE && youTube && (

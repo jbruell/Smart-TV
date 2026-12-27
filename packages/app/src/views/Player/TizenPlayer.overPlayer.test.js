@@ -522,3 +522,39 @@ test('a live channel that loads is left to the fast page, and has its own screen
 	await open({item: channel, overPlayer: undefined});
 	expect(loaders()).toEqual(['title']);
 });
+
+const buffer = async (on) => {
+	await act(async () => listener()[on ? 'onbufferingstart' : 'onbufferingcomplete']());
+	await settle(100);
+};
+
+test.each([['film', movie, ['title']], ['live channel', channel, []]])('a %s that starts to buffer before its stream runs keeps the start screen', async (name, item, shown) => {
+	mockVideo.avplayPrepare.mockImplementation(async () => {
+		listener().onbufferingstart();
+	});
+	await open({item});
+	expect(loaders()).toEqual(shown);
+	expect(player.state().loading).toBe(true);
+	await buffer(false);
+	expect(loaders()).toEqual([]);
+	expect(player.state().loading).toBe(false);
+	await buffer(true);
+	expect(loaders()).toEqual(['plate']);
+});
+
+test('a first buffering that does not end gives way to the reconnect plate of the live recovery', async () => {
+	mockVideo.avplayPrepare.mockImplementation(async () => {
+		listener().onbufferingstart();
+	});
+	await open({item: channel});
+	for (let i = 0; i < 60 && !loaders().length; i++) await settle(1000);
+	expect(loaders()).toEqual(['plate']);
+	expect(document.querySelector('[data-loading]').textContent).toContain('Reconnecting');
+});
+
+test('a film that fails shows its error without a loading sign', async () => {
+	mockPlayback.getPlaybackInfo.mockRejectedValue(new Error('no'));
+	await open();
+	expect(document.body.textContent).toContain('Playback Error');
+	expect(loaders()).toEqual([]);
+});

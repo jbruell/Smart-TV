@@ -67,3 +67,14 @@ test('the spinner is the line on Tizen and the sandstone one elsewhere', () => {
 	expect(loader()).toBeNull();
 	expect(document.querySelector('[data-spinner]').dataset.spinner).toBe('small');
 });
+
+test('the page gives way to the start screen of the launch', () => {
+	const screen = document.createElement('div');
+	screen.setAttribute('data-loading', 'title');
+	const {unmount} = render(<LoadingPage launch={{screen}} />);
+	expect(document.querySelectorAll('[data-loading]')).toHaveLength(1);
+	expect(loader()).toBe(screen);
+	unmount();
+	render(<LoadingPage launch={{screen: null}} />);
+	expect(loader().dataset.loading).toBe('page');
+});

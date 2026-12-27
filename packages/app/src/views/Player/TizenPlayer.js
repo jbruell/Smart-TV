@@ -3701,14 +3701,20 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const episodesFailed = browsedId === item.Id && browsed.failed;
 	// The render with a new item still holds what belongs to the one before.
 	const loading = isLoading || loadedItemRef.current !== item;
+	// The first buffering of an item is still its start, also when the stream already runs.
+	const startedRef = useRef(null);
+	const settled = !isBuffering || error || reconnecting || reconnectingLabel;
+	if (!loading && settled) startedRef.current = item.Id;
+	const firstBuffer = !loading && !settled && !isAudioMode && startedRef.current !== item.Id;
+	const starting = loading || firstBuffer;
 	const overRef = useRef(null);
 	overRef.current = {
 		state: {
 			item, isLiveTV, paused: isPaused && !isLoading && !error, error: channelMessage, busy, prompt, controls: controlsVisible, lineup: liveLineup,
-			failed: Boolean(error), loading,
-			audio: loading ? [] : audioStreams, audioIndex: selectedAudioIndex,
-			subtitles: loading ? [] : subtitleStreams, subtitleIndex: selectedSubtitleIndex,
-			next: loading || !nextEpisode || nextEpisode.Id === item.Id ? null : nextEpisode,
+			failed: Boolean(error), loading: starting,
+			audio: starting ? [] : audioStreams, audioIndex: selectedAudioIndex,
+			subtitles: starting ? [] : subtitleStreams, subtitleIndex: selectedSubtitleIndex,
+			next: starting || !nextEpisode || nextEpisode.Id === item.Id ? null : nextEpisode,
 			isEpisode: canBrowseEpisodes({item, isLiveTV, isAudioMode}), episodes, episodesFailed, seekStep: settings.seekStep
 		},
 		audio: setAudioStream,
@@ -3747,12 +3753,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		episode: (episode) => overRef.current.episode(episode)
 	}), [overPlayer]);
 	useEffect(() => overPlayer?.changed(), [
-		overPlayer, item, isPaused, isLoading, loading, channelMessage, busy, prompt, controlsVisible, liveLineup, error, audioStreams, selectedAudioIndex,
+		overPlayer, item, isPaused, isLoading, starting, channelMessage, busy, prompt, controlsVisible, liveLineup, error, audioStreams, selectedAudioIndex,
 		subtitleStreams, selectedSubtitleIndex, nextEpisode, isAudioMode, episodes, episodesFailed, settings.seekStep
 	]);
 	useEffect(() => {
-		overPlayer?.moved(loading ? 0 : displayTime, loading ? 0 : duration);
-	}, [overPlayer, displayTime, duration, loading]);
+		overPlayer?.moved(starting ? 0 : displayTime, starting ? 0 : duration);
+	}, [overPlayer, displayTime, duration, starting]);
 	const hasLiveBar = isLiveTV && hasFastBar;
 
 	// ==============================
@@ -4060,13 +4066,15 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// AVPlay plays on its own layer, so music in the background needs nothing on screen.
 	if (background) return null;
 
+	// The fast page draws the start of a live channel itself.
+	const startScreen = (isLoading || firstBuffer) && !isAudioMode && !(isLiveTV && overPlayer && !busy) && <LoadingScreen item={item} />;
+
 	// Render loading. The music player stays up while the next track loads, so focus and the queue stay put.
 	if (isLoading && !isAudioMode) {
 		return (
 			<div className={css.container}>
 				{channelCarousel}
-				{/* The fast page draws the start of a live channel itself. */}
-				{!(isLiveTV && overPlayer && !busy) && <LoadingScreen item={item} />}
+				{startScreen}
 			</div>
 		);
 	}
@@ -4092,6 +4100,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	return (
 		<div className={css.container} ref={playerContainerRef} onClick={showControls}>
 			{channelCarousel}
+			{startScreen}
 			{/*
 			 * No <video> element - AVPlay renders on the platform multimedia layer
 			 * behind the web engine. The container is transparent so video shows through.
@@ -4144,7 +4153,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			)}
 
 
-			{(reconnecting || reconnectingLabel || showBuffering) && <LoadingPlate label={reconnecting || reconnectingLabel || 'Loading'} />}
+			{(reconnecting || reconnectingLabel || (showBuffering && !firstBuffer)) && <LoadingPlate label={reconnecting || reconnectingLabel || 'Loading'} />}
 
 			{isPaused && !hasFastBar && showsPauseDescription && !activeModal && !controlsVisible && (
 				<div className={css.pauseDescriptionOverlay}>

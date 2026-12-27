@@ -1427,6 +1427,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		stopTimeUpdatePolling();
 		cleanupAVPlay();
 		avplayReadyRef.current = false;
+		const generation = loadGenerationRef.current;
 		const result = await reopenLiveChannel({
 			item,
 			mediaSourceId,
@@ -1436,6 +1437,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			wasDirectPlay: playMethod === playback.PlayMethod.DirectPlay,
 			positionTicks: positionRef.current
 		}, route);
+		// Another channel took over while this one was asked for.
+		if (generation !== loadGenerationRef.current) return;
 		if (!await restartFromResult(result, 0)) throw new Error('No playable stream for the channel');
 	}, [item, playMethod, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, directAllowed, restartFromResult, stopTimeUpdatePolling]);
 
@@ -1505,7 +1508,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 					audioStreamIndex: initialAudioIndex != null ? initialAudioIndex : undefined,
 					subtitleStreamIndex: initialSubtitleIndex != null ? initialSubtitleIndex : undefined,
 					isLiveTV,
-					stereoUpmixEnabled: settings.stereoUpmixEnabled
+					stereoUpmixEnabled: settings.stereoUpmixEnabled,
+					isCurrent: stillCurrent
 				};
 				let result = await playback.getPlaybackInfo(item.Id, playbackInfoOptions);
 				if (!stillCurrent()) return;
@@ -2294,9 +2298,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		if (!hasTriedTranscode && playMethod !== playback.PlayMethod.Transcode) {
 			console.log('[Player] DirectPlay failed, falling back to transcode...');
 			setHasTriedTranscode(true);
+			const generation = loadGenerationRef.current;
+			const stillCurrent = () => generation === loadGenerationRef.current;
 
 			try {
 				const result = await playback.getPlaybackInfo(item.Id, {
+					isCurrent: stillCurrent,
 					startPositionTicks: positionRef.current,
 					maxBitrate: selectedQuality || settings.maxBitrate,
 					directRefused: true,
@@ -2305,19 +2312,21 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 					item: item,
 					stereoUpmixEnabled: settings.stereoUpmixEnabled
 				});
+				if (!stillCurrent()) return;
 
 				if (result.url) {
 					try {
-						await restartFromResult(result, positionRef.current);
+						await restartFromResult(result, positionRef.current, () => !stillCurrent());
 					} catch (restartErr) {
 						console.error('[Player] AVPlay restart failed:', restartErr);
-						setError($L('Playback failed. The file format may not be supported.'));
+						if (stillCurrent()) setError($L('Playback failed. The file format may not be supported.'));
 					}
 					return;
 				}
 			} catch (fallbackErr) {
 				if (playback.isEndedOnServer(fallbackErr)) return;
 				console.error('[Player] Transcode fallback failed:', fallbackErr);
+				if (!stillCurrent()) return;
 			}
 		}
 
@@ -2338,7 +2347,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				audioStreamIndex: selectedAudioIndex != null ? selectedAudioIndex : undefined,
 				subtitleStreamIndex: burnInSubtitleRef.current != null ? burnInSubtitleRef.current : undefined,
 				item,
-				stereoUpmixEnabled: settings.stereoUpmixEnabled
+				stereoUpmixEnabled: settings.stereoUpmixEnabled,
+				isCurrent: () => !superseded()
 			});
 			if (superseded()) return null;
 			const restarted = await restartFromResult(result, positionRef.current, superseded);

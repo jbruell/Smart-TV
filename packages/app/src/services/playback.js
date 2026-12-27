@@ -169,7 +169,13 @@ const endReplacedPlexSession = (previous, next) => {
 // A session dropped for a fresh one closes its stream only after the fresh one
 // is back, even when both carry the same id, since closing first leaves a
 // shared stream with no viewers and makes it reconnect to its source.
-const replaceSession = (session) => {
+// With an `isCurrent` that says no, the answer came too late and only gives back what it opened.
+const replaceSession = (session, isCurrent) => {
+	if (isCurrent && !isCurrent()) {
+		closeLiveStreamOnce(session);
+		endReplacedPlexSession(session, {});
+		return;
+	}
 	const previous = currentSession;
 	currentSession = session;
 	if (previous && previous !== session) {
@@ -765,7 +771,7 @@ export const getPlaybackInfo = async (itemId, options = {}) => {
 			allowDirectPlay,
 			allowDirectStream,
 			serverCredentials: creds
-		});
+		}, options.isCurrent);
 
 		console.log(`[playback] Live TV: ${itemId} via ${playMethod}`);
 
@@ -1004,7 +1010,7 @@ export const getPlaybackInfo = async (itemId, options = {}) => {
 		allowDirectPlay,
 		allowDirectStream,
 		serverCredentials: creds
-	});
+	}, options.isCurrent);
 
 	if (audioOnlyRemux) {
 		console.log(`[playback] Audio-only remux detected; reporting session as DirectStream (video=copy) for ${itemId}`);

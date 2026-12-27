@@ -139,6 +139,9 @@ export const parseProgram = (raw) => {
 
 export const programAt = (programs, channel, at) => (programs[channel.Id] || []).find((p) => p.start <= at && p.end > at) || null;
 
+// The player keeps the lineup it got, while the guide builds new ones all the time.
+const bouquetNames = new WeakMap();
+
 export const lineups = (channels, programs, now) => {
 	const tags = {};
 	channels.forEach((channel) => (channel.Tags || []).forEach((tag) => {
@@ -146,13 +149,15 @@ export const lineups = (channels, programs, now) => {
 	}));
 	const known = (channel) => Boolean((programs[channel.Id] || []).length);
 	const guide = channels.some(known);
-	return [
+	const all = [
 		{name: 'All channels', channels: channels.filter((channel) => !guide || programAt(programs, channel, now))},
 		...Object.keys(tags).sort((a, b) => a.localeCompare(b)).map((name) => ({
 			name,
 			channels: [...tags[name].filter(known), ...tags[name].filter((channel) => !known(channel))]
 		}))
 	];
+	all.forEach((bouquet) => bouquetNames.set(bouquet.channels, bouquet.name));
+	return all;
 };
 
 // ---- events ----
@@ -1441,7 +1446,7 @@ export const takePlayer = (state, {item, isLiveTV, paused, error, busy, controls
 		over.before = {id: over.item.Id, left};
 	}
 	// After a failed start the player is back in its old lineup.
-	over.bouquet = state.lineups.find(({channels}) => channels === lineup)?.name || over.bouquet;
+	over.bouquet = bouquetNames.get(lineup) || over.bouquet;
 	if (isLiveTV && (changed || (paused && !over.paused))) over.barUntil = state.now + BAR_MS;
 	Object.assign(over, {item, live: isLiveTV, paused, busy, controls});
 	if (busy) Object.assign(over, {list: '', typed: ''});

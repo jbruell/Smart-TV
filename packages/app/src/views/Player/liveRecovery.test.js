@@ -396,9 +396,46 @@ describe('a player that falls behind the clock', () => {
 		expect(reResolves()).toHaveLength(2);
 		await run(recovery, 19500, 0.5);
 		expect(reResolves()).toHaveLength(2);
-		await run(recovery, 500, 0.5);
+		await run(recovery, 5000, 0.5);
 		expect(reResolves()).toHaveLength(3);
 		await run(recovery, 60000, 0.5);
+		expect(reResolves()).toHaveLength(3);
+		expect(calls.slice(-2)).toEqual([['release'], ['lost']]);
+	});
+
+	test('a hole in the reports, a clock step and late reports are not slow', async () => {
+		const recovery = started();
+		await run(recovery, 4000, 1);
+		await advance(3000);
+		await run(recovery, 60000, 1);
+		clock += 2000;
+		await run(recovery, 73000, 1);
+		await advance(2500);
+		for (let i = 0; i < 5; i++) {
+			position += 500;
+			recovery.update({playing: true, position});
+		}
+		await run(recovery, 60000, 1);
+		expect(reResolves()).toHaveLength(0);
+	});
+
+	test('a player that recovers during the gap is not reopened again', async () => {
+		const recovery = started();
+		await run(recovery, 45500, 0.5);
+		expect(reResolves()).toHaveLength(2);
+		await run(recovery, 30000, 1);
+		expect(reResolves()).toHaveLength(2);
+	});
+
+	test('a slow player that buffers after each reopen is still given up', async () => {
+		const recovery = started();
+		await run(recovery, 15000, 0.5);
+		for (let i = 0; i < 6; i++) {
+			await run(recovery, 6000, 0.5);
+			recovery.update({buffering: true});
+			recovery.update({buffering: false});
+			await run(recovery, 20000, 0.5);
+		}
 		expect(reResolves()).toHaveLength(3);
 		expect(calls.slice(-2)).toEqual([['release'], ['lost']]);
 	});

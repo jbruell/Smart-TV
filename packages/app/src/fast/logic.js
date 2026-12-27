@@ -150,7 +150,8 @@ export const findEvents = (channels, programs, follow, now) => {
 	// The running ones first, so an event is named after a channel that shows it now.
 	[true, false].forEach((running) => channels.forEach((channel) => (programs[channel.Id] || []).forEach((program) => {
 		if (!(program.live || program.onTv) || program.end <= now || (program.start <= now) !== running) return;
-		const at = found.findIndex((event) => sameEvent(event, program));
+		// A coming Live programme stays apart from a running replay, which may show nothing.
+		const at = found.findIndex((event) => sameEvent(event, program) && (running || !program.live || event.live || event.start > now));
 		if (at < 0) {
 			found.push({...program, channel, count: 1});
 			shownOn.push([channel.Id]);
@@ -158,7 +159,7 @@ export const findEvents = (channels, programs, follow, now) => {
 		}
 		if (!shownOn[at].includes(channel.Id)) shownOn[at].push(channel.Id);
 		// A channel that says Live names the event, not one that may show a replay.
-		const better = program.live && !found[at].live && (found[at].start <= now) === running;
+		const better = program.live && !found[at].live;
 		found[at] = {...(better ? {...program, channel} : found[at]), count: shownOn[at].length};
 	})));
 	const ranked = found.map((event, order) => {
@@ -464,7 +465,7 @@ export const changeGuide = (state, changes) => {
 	live.group = clamp(live.group, state.lineups.length);
 	const at = before ? lineupOf(state).findIndex((channel) => channel.Id === before.Id) : -1;
 	live.channel = at >= 0 ? at : clamp(live.channel, lineupOf(state).length);
-	if (noGuide(state)) live.zone = 'grid';
+	if (noGuide(state)) resetLive(state);
 };
 
 export const createState = ({
@@ -733,6 +734,8 @@ const shelfKey = (state, name) => {
 		return null;
 	}
 	if (!item) return null;
+	// A card used while the rows still load keeps the focus when they arrive.
+	if (name === 'LEFT' || name === 'RIGHT' || name === 'OK') page.row = row;
 	if (name === 'OK') return choose(state, rows[row], item);
 	if (name === 'LEFT' || name === 'RIGHT') setColumn(state, row, clamp(column + (name === 'LEFT' ? -1 : 1), rows[row].items.length));
 	if (name === 'UP' || name === 'DOWN') {

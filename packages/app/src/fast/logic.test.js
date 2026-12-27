@@ -521,6 +521,14 @@ describe('a guide without any programme', () => {
 		press(state, 'UP');
 		expect(state.live.zone).toBe('grid');
 	});
+
+	test('a guide that turns empty at a later time goes back to now', () => {
+		const state = onLive();
+		Object.assign(state.live, {at: NOW + 24 * 60 * MIN, from: NOW + 23 * 60 * MIN});
+		changeGuide(state, {programs: {}});
+		expect(windowFrom(state)).toBeLessThanOrEqual(NOW);
+		expect(selectedCell(state).end).toBeGreaterThan(windowFrom(state));
+	});
 });
 
 describe('library data that arrives late', () => {

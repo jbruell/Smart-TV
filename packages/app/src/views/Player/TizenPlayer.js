@@ -1428,6 +1428,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		cleanupAVPlay();
 		avplayReadyRef.current = false;
 		const generation = loadGenerationRef.current;
+		const stillCurrent = () => generation === loadGenerationRef.current;
 		const result = await reopenLiveChannel({
 			item,
 			mediaSourceId,
@@ -1435,10 +1436,11 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			stereoUpmixEnabled: settings.stereoUpmixEnabled,
 			directAllowed,
 			wasDirectPlay: playMethod === playback.PlayMethod.DirectPlay,
-			positionTicks: positionRef.current
+			positionTicks: positionRef.current,
+			isCurrent: stillCurrent
 		}, route);
 		// Another channel took over while this one was asked for.
-		if (generation !== loadGenerationRef.current) return;
+		if (!stillCurrent()) return;
 		if (!await restartFromResult(result, 0)) throw new Error('No playable stream for the channel');
 	}, [item, playMethod, selectedQuality, settings.maxBitrate, settings.stereoUpmixEnabled, mediaSourceId, directAllowed, restartFromResult, stopTimeUpdatePolling]);
 

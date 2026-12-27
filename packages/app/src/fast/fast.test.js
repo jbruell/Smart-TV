@@ -340,7 +340,8 @@ describe('over the player', () => {
 			current: {item: options.launch.channel || movie, isLiveTV: Boolean(options.launch.channel), paused: false, error: null, busy: false, controls: false, ...state},
 			over: options.overPlayer, state: () => player.current,
 			play: jest.fn((channel) => change({item: channel, isLiveTV: true})),
-			pause: jest.fn(() => change({paused: !player.current.paused})), controls: jest.fn(() => change({controls: true})), back: jest.fn()
+			pause: jest.fn(() => change({paused: !player.current.paused})), controls: jest.fn(() => change({controls: true})), back: jest.fn(),
+			audio: jest.fn(), subtitle: jest.fn(), next: jest.fn(), skip: jest.fn(), episodes: jest.fn(), episode: jest.fn()
 		};
 		seen = [];
 		const listen = (e) => seen.push(`${e.type === 'keyup' ? 'up ' : ''}${Object.keys(CODES).find((name) => CODES[name] === e.keyCode) || e.keyCode - 48}`);
@@ -356,13 +357,27 @@ describe('over the player', () => {
 		await press('OK');
 		await openPlayer(state);
 	};
-	const beginFilm = async (settings, data = guide) => {
+	const beginFilm = async (settings, data = guide, state) => {
 		mockSession.loadGuide.mockResolvedValue(data);
 		await begin({settings});
 		await press('YELLOW OK OK');
 		expect(launches()[0].type).toBe('play');
-		await openPlayer();
+		await openPlayer(state);
 	};
+	const beginVideo = (state) => beginFilm({}, guide, state);
+	const tracks = {
+		audio: [{index: 1, displayTitle: 'German'}, {index: 2, language: 'eng'}], audioIndex: 1,
+		subtitles: [{index: 3, displayTitle: 'English SDH'}, {index: 4}], subtitleIndex: -1
+	};
+	const film = {Id: 'm1', Name: 'Heat', Type: 'Movie', ProductionYear: 1995, RunTimeTicks: 170 * TICKS};
+	const episode = {Id: 'e2', Name: 'Pilot', Type: 'Episode', SeriesId: 's0', SeriesName: 'Dark', ParentIndexNumber: 1, IndexNumber: 2};
+	const rows = () => Array.from(layer().querySelectorAll('[data-panel]')).map((row) => row.dataset.panel);
+	const checked = () => Array.from(layer().querySelectorAll('[data-checked]')).map((row) => row.dataset.panel || row.dataset.episode);
+	const focusedRow = () => {
+		const row = $over('[data-focus="true"]');
+		return row && (row.dataset.panel || row.dataset.episode);
+	};
+	const filmBar = () => $over('[data-film-bar]');
 
 	afterEach(() => stopPlayer?.());
 
@@ -538,19 +553,182 @@ describe('over the player', () => {
 		expect(seen).toEqual([]);
 	});
 
-	test('the player keeps CH and RETURN, and gets OK and DOWN as pause and controls', async () => {
+	test('the player keeps CH and RETURN, and gets OK as pause', async () => {
 		await beginLive();
-		await press('OK OK DOWN');
+		await press('OK OK');
 		expect(player.pause).toHaveBeenCalledTimes(2);
-		expect(player.controls).toHaveBeenCalledTimes(1);
 		expect(seen).toEqual([]);
-		await press('LEFT UP OK CHUP RETURN');
-		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(['LEFT', 'UP', 'OK', 'CHUP', 'RETURN']);
-		expect(player.pause).toHaveBeenCalledTimes(2);
+		await press('CHUP RETURN');
+		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(['CHUP', 'RETURN']);
 		await press('GREEN YELLOW BLUE');
-		expect(seen).toHaveLength(10);
+		expect(seen).toHaveLength(4);
 		await press('RED');
 		expect(list()).toBe('now');
+	});
+
+	test('DOWN in live TV opens a panel with the tracks of the player, not the old controls', async () => {
+		await beginLive(tracks);
+		await press('DOWN');
+		expect(list()).toBe('panel');
+		expect(rows()).toEqual(['subtitle:-1', 'subtitle:3', 'subtitle:4', 'audio:1', 'audio:2', 'more']);
+		expect(layer().textContent).toMatch(/Subtitles.*Off.*English SDH.*Track 2.*Audio.*German.*eng.*More/);
+		expect(player.controls).not.toHaveBeenCalled();
+	});
+
+	test('an episode panel starts with the next and all episodes, a film panel does not', async () => {
+		await beginVideo({...tracks, item: episode, isEpisode: true, next: {Id: 'e3', Name: 'Secrets'}});
+		await press('DOWN');
+		expect(rows().slice(0, 3)).toEqual(['next', 'all', 'subtitle:-1']);
+		expect($over('[data-panel="next"]').textContent).toContain('Secrets');
+		change({next: null});
+		expect(rows()[0]).toBe('all');
+		change({item: film, isEpisode: false});
+		await press('DOWN');
+		expect(rows()[0]).toBe('subtitle:-1');
+	});
+
+	test('OK on another track switches once and closes, on the active one it only closes', async () => {
+		await beginVideo(tracks);
+		await press('DOWN');
+		expect(checked()).toEqual(['subtitle:-1', 'audio:1']);
+		await press('OK');
+		expect(list()).toBeNull();
+		expect(player.subtitle).not.toHaveBeenCalled();
+		await press('DOWN DOWN OK');
+		expect(player.subtitle.mock.calls).toEqual([[3]]);
+		await press('DOWN DOWN DOWN DOWN DOWN OK');
+		expect(player.audio.mock.calls).toEqual([[2]]);
+		change({subtitleIndex: 3});
+		await press('DOWN OK');
+		expect(player.subtitle.mock.calls).toEqual([[3], [-1]]);
+		expect(list()).toBeNull();
+	});
+
+	test('Next episode and More reach the player once and close the panel', async () => {
+		await beginVideo({item: episode, isEpisode: true, next: {Id: 'e3', Name: 'Secrets'}});
+		await press('DOWN OK');
+		expect(player.next).toHaveBeenCalledTimes(1);
+		expect(list()).toBeNull();
+		await press('DOWN DOWN DOWN DOWN OK');
+		expect(player.controls).toHaveBeenCalledTimes(1);
+		expect(list()).toBeNull();
+	});
+
+	test('All episodes waits for the list, focuses the current one, plays another and returns to its row', async () => {
+		await beginVideo({item: episode, isEpisode: true, episodes: null});
+		await press('DOWN OK');
+		expect(list()).toBe('episodes');
+		expect(player.episodes).toHaveBeenCalledTimes(1);
+		expect(layer().textContent).toContain('Loading');
+		change({episodesFailed: true});
+		expect(layer().textContent).toContain('The episodes did not load');
+		const raws = [rawEpisodes[0], {...rawEpisodes[1], Id: 'e2'}, rawEpisodes[2]];
+		change({episodesFailed: false, episodes: raws});
+		expect(checked()).toEqual(['e2']);
+		expect(focusedRow()).toBe('e2');
+		await press('RETURN');
+		expect(list()).toBe('panel');
+		expect(focusedRow()).toBe('all');
+		await press('OK DOWN OK');
+		expect(player.episode.mock.calls).toEqual([[raws[2]]]);
+	});
+
+	test('a film takes OK, LEFT and RIGHT, repeats a held skip and lets its release through', async () => {
+		await beginVideo();
+		await press('OK');
+		expect(player.pause).toHaveBeenCalledTimes(1);
+		down('RIGHT');
+		down('RIGHT', {repeat: true});
+		up('RIGHT');
+		await press('LEFT');
+		expect(player.skip.mock.calls).toEqual([[1], [1], [-1]]);
+		expect(seen).toEqual(['up RIGHT', 'up LEFT']);
+		await press('UP');
+		expect(list()).toBe('now');
+		await press('RED RED');
+		expect(list()).toBe('now');
+	});
+
+	test('the film bar names the film or episode with its times and the seek step', async () => {
+		await beginVideo({item: film, seekStep: 30});
+		player.over.moved(65, 3725);
+		expect(filmBar().textContent).toMatch(/Heat.*1995.*2 h 50 min.*1:05.*1:02:05.*Skip 30 s/);
+		expect(filmBar().querySelector('.fast-bar > i').style.width).toBe('1.74%');
+		change({item: episode});
+		expect(filmBar().textContent).toMatch(/Dark.*Season 1, episode 2: Pilot/);
+	});
+
+	test('the film bar hides after four seconds, comes back on a skip and stays on pause', async () => {
+		await beginVideo({loading: true});
+		await settle(4000);
+		expect(filmBar()).toBeNull();
+		change({loading: false});
+		expect(filmBar()).not.toBeNull();
+		await settle(4000);
+		await press('RIGHT');
+		expect(filmBar()).not.toBeNull();
+		await settle(4000);
+		expect(filmBar()).toBeNull();
+		await press('OK');
+		await settle(20000);
+		expect(filmBar()).not.toBeNull();
+		expect($over('.fast-over-pause')).not.toBeNull();
+		await press('OK');
+		expect(filmBar()).not.toBeNull();
+		await settle(4000);
+		expect(filmBar()).toBeNull();
+		player.over.bar();
+		expect(filmBar()).not.toBeNull();
+	});
+
+	test('RETURN in a film closes the panel, then the bar, and only then leaves', async () => {
+		await beginVideo();
+		await press('DOWN RETURN');
+		expect(list()).toBeNull();
+		await press('RETURN');
+		expect(filmBar()).toBeNull();
+		expect(seen.filter((name) => !name.startsWith('up'))).toEqual([]);
+		await press('RETURN');
+		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(['RETURN']);
+	});
+
+	test('a new position only changes the times of a bar that is in the page', async () => {
+		await beginVideo();
+		player.over.moved(1, 100);
+		const nodes = layer().querySelectorAll('*').length;
+		player.over.moved(50, 100);
+		expect(layer().querySelectorAll('*')).toHaveLength(nodes);
+		expect(filmBar().textContent).toContain('0:50');
+		await settle(4000);
+		const before = layer().innerHTML;
+		player.over.moved(70, 100);
+		expect(layer().innerHTML).toBe(before);
+	});
+
+	test('old controls, a busy player, another item and a failure take the keys or the panel away', async () => {
+		await beginVideo();
+		change({controls: true});
+		await press('OK DOWN LEFT');
+		expect(player.pause).not.toHaveBeenCalled();
+		expect(list()).toBeNull();
+		for (const changes of [{busy: true}, {item: episode}, {failed: true}]) {
+			change({controls: false, busy: false});
+			await press('DOWN');
+			expect(list()).toBe('panel');
+			change(changes);
+			expect(list()).toBeNull();
+		}
+		await press('DOWN OK');
+		expect(player.pause).not.toHaveBeenCalled();
+		expect(list()).toBeNull();
+	});
+
+	test('a failed channel opens no panel, and OK tries again', async () => {
+		await beginLive({failed: true});
+		await press('DOWN');
+		expect(list()).toBeNull();
+		await press('OK');
+		expect(player.pause).toHaveBeenCalledTimes(1);
 	});
 
 	test('GUIDE leaves for Live TV on this channel', async () => {
@@ -589,9 +767,9 @@ describe('over the player', () => {
 		expect($over('[data-live-bar]')).toBeNull();
 	});
 
-	test('in a film only RED is taken, and OK in its list starts the channel', async () => {
+	test('in a film the other keys stay with the player, and OK in the Now list starts the channel', async () => {
 		await beginFilm();
-		const names = ['UP', 'DOWN', 'LEFT', 'RIGHT', 'OK', 'RETURN', 'CHUP', 'GREEN', 'YELLOW', 'BLUE', 'GUIDE', 'EXIT', '5'];
+		const names = ['CHUP', 'GREEN', 'YELLOW', 'BLUE', 'GUIDE', 'EXIT', '5'];
 		await press(names.join(' '));
 		expect(seen.filter((name) => !name.startsWith('up'))).toEqual(names);
 		expect($over('[data-live-bar]')).toBeNull();

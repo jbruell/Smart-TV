@@ -5,7 +5,7 @@ import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
 import {
 	changeGuide, changeLibrary, changeUserData, createState, dueNotice, key, movieById, noGuide, overKey, sectionOf, setPerson, setUserData,
-	takeAnswer, takeNumber, takePlayer, takeSettings, top
+	showBar, takeAnswer, takeNumber, takePlayer, takeSettings, top
 } from './logic';
 import {loadActors, loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, loadShow, loadShows, restoreSession, saveSettings} from './session';
 import {afterFrame, createSpeed} from './speed';
@@ -279,8 +279,18 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			draw();
 		}, notice.until - state.now);
 	};
+	// Draws again when the bar is due to go.
+	const timeBar = () => {
+		clearTimeout(barTimer);
+		if (state.over.barUntil === Infinity) return;
+		barTimer = setTimeout(() => {
+			state.now = Date.now();
+			draw();
+		}, Math.max(0, state.over.barUntil - state.now));
+	};
 	const runOver = (command) => {
 		draw();
+		timeBar();
 		if (state.message) over.message(state.message);
 		switch (command?.type) {
 			case 'channel':
@@ -289,6 +299,18 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 				return player.pause();
 			case 'controls':
 				return player.controls();
+			case 'skip':
+				return player.skip(command.direction);
+			case 'next':
+				return player.next();
+			case 'audio':
+				return player.audio(command.index);
+			case 'subtitle':
+				return player.subtitle(command.index);
+			case 'episodes':
+				return player.episodes();
+			case 'episode':
+				return player.episode(command.item);
 			case 'leave':
 				return Promise.resolve(player.back()).catch(() => {}).then(() => closeApp?.());
 			default:
@@ -343,12 +365,20 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 				shownError = now.error;
 				if (shownError) over.message(shownError);
 			}
-			clearTimeout(barTimer);
-			barTimer = setTimeout(() => {
-				state.now = Date.now();
-				draw();
-			}, Math.max(0, state.over.barUntil - state.now));
+			timeBar();
 			draw();
+		},
+		bar: () => {
+			if (!player) return;
+			state.now = Date.now();
+			showBar(state);
+			timeBar();
+			draw();
+		},
+		moved: (seconds, length) => {
+			if (!player) return;
+			Object.assign(state.over, {seconds, length});
+			over.moved(state.over);
 		}
 	};
 
@@ -532,9 +562,11 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			carried = false;
 			lastKeyAt = Date.now();
 			if (!player) return;
-			// A press belongs to the one that got it first. Only the lists move while a key is down.
+			// A press belongs to the one that got it first. While a key is down, only the lists move and a film skips.
 			if (!repeated) taken = pressOver(nameOf(code)) ? code : null;
-			else if (taken === code && state.over.list && ['UP', 'DOWN'].includes(nameOf(code))) pressOver(nameOf(code));
+			else if (taken === code && (state.over.list ? ['UP', 'DOWN'] : state.over.live ? [] : ['LEFT', 'RIGHT']).includes(nameOf(code))) {
+				pressOver(nameOf(code));
+			}
 			if (taken !== code) return;
 			// The app does not see this key, but its screensaver has to wait.
 			overPlayer.active?.();
@@ -558,7 +590,9 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 			held = null;
 			carried = false;
 		}
-		if (!away || e.keyCode === taken) e.stopImmediatePropagation();
+		// The player counts a hold of a skip key until its release.
+		const skipKey = state.over?.live === false && ['LEFT', 'RIGHT'].includes(nameOf(e.keyCode));
+		if (!away || (e.keyCode === taken && !skipKey)) e.stopImmediatePropagation();
 		if (e.keyCode === taken) taken = null;
 	};
 	const onVisibility = () => {

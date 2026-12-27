@@ -46,8 +46,9 @@ import {api as jellyfinApi, createApiForServer, getServerType, getServerUrl} fro
 import {getApiForItem} from '../../services/connectionPool';
 import PlayerControls from './PlayerControls';
 import {usePlayerButtons} from './playerOsd';
-import {canBrowseEpisodes} from '../../utils/episodeBrowser';
+import {canBrowseEpisodes, seasonIdOf} from '../../utils/episodeBrowser';
 import {mergeEpisodePeople, resolveParentCast} from '../../utils/episodeCast';
+import useSeriesEpisodes from './useSeriesEpisodes';
 import useLiveProgram from './useLiveProgram';
 import {isAtLive, liveWindowFor, nextLiveWindow} from './liveWindow';
 import useLiveRecording from './useLiveRecording';
@@ -358,6 +359,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const currentUrlRef = useRef(null);
 	const suspendedRef = useRef(null);
 	const loadGenerationRef = useRef(0);
+	// The item that the tracks and the next episode belong to.
+	const loadedItemRef = useRef(null);
 	const switchTurnRef = useRef(0);
 	const reloadPlaybackRef = useRef(null);
 	// re-arms server reporting when playback resumes after a background stop
@@ -1089,11 +1092,19 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const canReconnect = useCallback(() => !isLiveTV && hasPlayedRef.current &&
 		(item?._serverType || getServerType()) === 'silo', [isLiveTV, item]);
 
-	const reloadWithSubtitleIndex = useCallback(async (subIndex) => {
+=>	// Says afterwards whether the item of this moment is still the one on the screen.
+	const sameItemCheck = useCallback(() => {
+		const generation = loadGenerationRef.current;
+		const turn = switchTurnRef.current;
+		return () => generation === loadGenerationRef.current && turn === switchTurnRef.current;
+	}, []);
+
+	const reloadWithSubtitleIndex = useCallback(async (subIndex, isCurrent = sameItemCheck()) =>=> {
 		const currentPositionTicks = Math.floor(avplayGetCurrentTime() * 10000);
-		const result = await playback.changeSubtitleStream(subIndex);
-		await restartFromResult(result, currentPositionTicks);
-	}, [restartFromResult]);
+		const result = await playback.changeSubtitleStream(subIndex, isCurrent);
+		if (!isCurrent()) return;
+		await restartFromResult(result, currentPositionTicks, () => !isCurrent());
+	}, [restartFromResult, sameItemCheck]);
 
 	// ==============================
 	// Initialization
@@ -1467,7 +1478,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			const generation = ++loadGenerationRef.current;
 			const stillCurrent = () => generation === loadGenerationRef.current;
 			closingRef.current = false;
+			loadedItemRef.current = item;
 			setIsLoading(true);
+			setNextEpisode(null);
 			// A video taking over from music opens on its own screen, not the music player's.
 			setIsAudioMode((wasAudio) => wasAudio && (item?.MediaType === 'Audio' || item?.Type === 'Audio'));
 			setError(null);
@@ -1498,6 +1511,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 					initialStartPositionTicks != null ? initialStartPositionTicks : ((!isLiveTV && resume !== false) ? savedPosition : 0),
 					isInGroup ? null : settings
 				);
+				setCurrentTime(startPosition / 10000000);
 				const effectiveBitrate = selectedQuality || settings.maxBitrate || undefined;
 				const playbackInfoOptions = {
 					startPositionTicks: startPosition,
@@ -2046,7 +2060,10 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	// ==============================
 	const showsPauseDescription = settings.showDescriptionOnPause && Boolean(item?.Overview) && !isAudioMode;
 
-	const showControls = useCallback((isModalOpen = activeModal) => {
+	// With the fast page its bar stands in for the controls, which only "More" opens.
+	const hasFastBar = Boolean(overPlayer) && !isAudioMode && item.MediaType !== 'Audio';
+
+	const showOldControls = useCallback((isModalOpen = activeModal) => {
 		if (!controlsVisibleRef.current && !isAudioMode && !isLiveTV) setFocusRow('progress');
 		setControlsVisible(true);
 		if (controlsTimeoutRef.current) {
@@ -2063,6 +2080,11 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			}, settings.controlsHideDelay);
 		}
 	}, [activeModal, isAudioMode, isLiveTV, settings.controlsHideDelay, showsPauseDescription]);
+
+	const showControls = useCallback((isModalOpen) => {
+		if (hasFastBar && !controlsVisibleRef.current) overPlayer.bar();
+		else showOldControls(isModalOpen);
+	}, [hasFastBar, overPlayer, showOldControls]);
 
 	const hideControls = useCallback(() => {
 		setControlsVisible(false);
@@ -2707,7 +2729,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 
 	const closeModal = useCallback(() => {
 		setActiveModal(null);
-		showControls(false);
+		showOldControls(false);
 		window.requestAnimationFrame(() => {
 		  if (lastFocusedElementRef.current) {
 				Spotlight.focus(lastFocusedElementRef.current);
@@ -2715,7 +2737,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			  Spotlight.focus('playerControls');
 			}
 		});
-	}, [showControls]);
+	}, [showOldControls]);
 
 	const handleSelectSleep = useCallback((e) => {
 		const minutes = parseInt(e.currentTarget.dataset.minutes, 10);
@@ -2729,6 +2751,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		// routes and the choice was made either way.
 		saveAudioPref(item, index, audioStreams || []);
 		if (shouldClose) closeModal();
+		const isCurrent = sameItemCheck();
 
 		try {
 			// AVPlay: try switching audio track natively first
@@ -2738,6 +2761,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				// server transcode instead
 				const target = (audioStreams || []).find((s) => s.index === index);
 				const playableNatively = !transcodesAudioCodec(settings, target?.codec) && await playback.canPlayAudioStreamNatively(asServerAudioStream(target));
+				if (!isCurrent()) return;
 				if (!playableNatively) {
 					serverLogger.playback('Audio: track needs the server, reloading instead of switching natively', {
 						jellyfinIndex: index,
@@ -2765,15 +2789,15 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			const currentMs = avplayGetCurrentTime();
 			const currentPositionTicks = Math.floor(currentMs * 10000);
 
-			const result = await playback.changeAudioStream(index, currentPositionTicks);
-			if (result) {
+			const result = await playback.changeAudioStream(index, currentPositionTicks, isCurrent);
+			if (result && isCurrent()) {
 				console.log('[Player] Switching audio track via stream reload for', playMethod, '- resuming from', currentPositionTicks);
-				await restartFromResult(result, currentPositionTicks);
+				await restartFromResult(result, currentPositionTicks, () => !isCurrent());
 			}
 		} catch (err) {
 			if (!playback.isEndedOnServer(err)) console.error('[Player] Failed to change audio:', err);
 		}
-	}, [item, playMethod, closeModal, restartFromResult, audioStreams, settings]);
+	}, [item, playMethod, closeModal, restartFromResult, audioStreams, settings, sameItemCheck]);
 
 	// Track selection - using data attributes to avoid arrow functions in JSX
 	const handleSelectAudio = useCallback((e) => {
@@ -2783,6 +2807,9 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 
 	const applySubtitleSelection = useCallback(async (index, streamList = subtitleStreams, shouldClose = true) => {
 		clearSubtitleFetch();
+		// Saved first, because the viewer may leave before the track is there.
+		saveSubtitlePref(item, index, streamList || []);
+		const isCurrent = sameItemCheck();
 		if (pgsRendererRef.current) {
 			disposePgsRenderer(pgsRendererRef.current);
 			pgsRendererRef.current = null;
@@ -2806,11 +2833,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (burnInSubtitleRef.current != null) {
 				burnInSubtitleRef.current = null;
 				try {
-					await reloadWithSubtitleIndex(-1);
+					await reloadWithSubtitleIndex(-1, isCurrent);
 				} catch (err) {
 					if (playback.isEndedOnServer(err)) return;
 					console.error('[Player] Subtitle reload failed:', err);
 				}
+				if (!isCurrent()) return;
 			}
 		} else {
 			setSelectedSubtitleIndex(index);
@@ -2821,11 +2849,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (burnInSubtitleRef.current != null && !(stream && stream.isBurnIn)) {
 				burnInSubtitleRef.current = null;
 				try {
-					await reloadWithSubtitleIndex(index);
+					await reloadWithSubtitleIndex(index, isCurrent);
 				} catch (err) {
 					if (playback.isEndedOnServer(err)) return;
 					console.error('[Player] Subtitle reload failed:', err);
 				}
+				if (!isCurrent()) return;
 			}
 
 			let nativeSuccess = false;
@@ -2860,7 +2889,8 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				setCurrentSubtitleText(null);
 				if (burnInSubtitleRef.current !== index) {
 					try {
-						await reloadWithSubtitleIndex(index);
+						await reloadWithSubtitleIndex(index, isCurrent);
+						if (!isCurrent()) return;
 						burnInSubtitleRef.current = index;
 					} catch (err) {
 						if (playback.isEndedOnServer(err)) return;
@@ -2871,17 +2901,18 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				// Native PGS track selection failed, so draw the same track ourselves.
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
-				await startPgsRenderer(stream);
+				await startPgsRenderer(stream, isCurrent);
 				setCurrentSubtitleText(null);
 			} else if (stream && stream.isAss && supportsAssRenderer()) {
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
-				await startAssRenderer(stream);
+				await startAssRenderer(stream, isCurrent);
 			} else if (stream && (stream.isTextBased || stream.isEmbeddedNative)) {
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
 				try {
 					const data = await trackSubtitleFetch(playback.fetchSubtitleData(stream));
+					if (!isCurrent()) return;
 					if (data && data.TrackEvents) {
 						setSubtitleTrackEvents(data.TrackEvents);
 					} else {
@@ -2892,6 +2923,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 						trackEvents: data?.TrackEvents?.length ?? 0
 					});
 				} catch (err) {
+					if (!isCurrent()) return;
 					serverLogger.playbackError('Subtitle: fetching text track failed', {
 						stream: describeSubtitleStream(stream),
 						error: err?.message || String(err)
@@ -2901,27 +2933,35 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			} else if (stream && stream.isImageBased && settings.enablePgsRendering) {
 				useNativeSubtitleRef.current = false;
 				avplaySetSilentSubtitle(true);
-				await startPgsRenderer(stream);
+				await startPgsRenderer(stream, isCurrent);
 			} else {
 				avplaySetSilentSubtitle(true);
 				setSubtitleTrackEvents(null);
 			}
+			if (!isCurrent()) return;
 			setCurrentSubtitleText(null);
 		}
 
 		playback.updateCurrentSession({subtitleStreamIndex: index});
-		saveSubtitlePref(item, index, streamList || []);
 		releaseSecondaryIfPrimary(item, streamList || [], index);
 		if (shouldClose) {
 			closeModal();
 		}
-	}, [item, subtitleStreams, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch]);
+	}, [item, subtitleStreams, closeModal, settings.enablePgsRendering, applyNativeSubtitleTrack, reloadWithSubtitleIndex, startAssRenderer, startPgsRenderer, releaseSecondaryIfPrimary, clearSubtitleFetch, trackSubtitleFetch, sameItemCheck]);
 
 	const handleSelectSubtitle = useCallback(async (e) => {
 		const index = parseInt(e.currentTarget.dataset.index, 10);
 		if (isNaN(index)) return;
 		await applySubtitleSelection(index, subtitleStreams, true);
 	}, [applySubtitleSelection, subtitleStreams]);
+
+	const setAudioStream = (index) => {
+		if ((audioStreams || []).some((s) => s.index === index)) applyAudioSelection(index, false);
+	};
+	const setSubtitleStream = (index) => {
+		if (index === -1 || subtitleStreams.some((s) => s.index === index)) applySubtitleSelection(index, subtitleStreams, false);
+	};
+	const playNext = () => (isAudioMode ? handleNextTrack() : handlePlayNextNow());
 
 	// What another client's remote reaches while this plays. It goes through the same handlers as
 	// the buttons, so a group, a scrub or the next episode behaves as it would for the viewer.
@@ -2941,16 +2981,12 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 				avplaySeek(Math.floor(ticks / 10000)).catch((err) => console.warn('[Player] Remote seek failed:', err));
 			}
 		},
-		next: () => (isAudioMode ? handleNextTrack() : handlePlayNextNow()),
+		next: playNext,
 		previous: handlePrevTrack,
 		rewind: handleRewind,
 		fastForward: handleForward,
-		setAudioStream: (index) => {
-			if ((audioStreams || []).some((s) => s.index === index)) applyAudioSelection(index, false);
-		},
-		setSubtitleStream: (index) => {
-			if (index === -1 || subtitleStreams.some((s) => s.index === index)) applySubtitleSelection(index, subtitleStreams, false);
-		},
+		setAudioStream,
+		setSubtitleStream,
 		setRepeatMode,
 		setShuffle: setShuffleMode
 	});
@@ -3027,11 +3063,11 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const {stepBy: heldSeekStep, stepSeconds: seekStepSeconds} = useHeldSeekStep(settings.seekStep);
 
 	// One scrub step on from the pending target, or from where playback is when a scrub starts.
-	const scrubBy = useCallback((deltaSeconds) => {
+	const scrubBy = useCallback((deltaSeconds, hold = true) => {
 		if (!avplayReadyRef.current) return;
 		noteViewerActivity();
 		suppressSeekPrompts();
-		beginScrub();
+		if (hold) beginScrub();
 		setIsSeeking(true);
 		const baseMs = pendingSeekMsRef.current != null ? pendingSeekMsRef.current : avplayGetCurrentTime();
 		const [minMs, maxMs] = seekBoundsMs();
@@ -3586,16 +3622,41 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 	const channelMessage = channelNotice?.message || null;
 	const busy = Boolean(activeModal || carouselProps || askStillWatching || skipPromptShown || showSkipCredits || showNextEpisode ||
 		cinemaSkip.shown || isAudioMode || item.MediaType === 'Audio' || background);
+	// The episodes of a season for the fast page, asked for once it wants them.
+	const [browsedId, setBrowsedId] = useState(null);
+	const browsed = useSeriesEpisodes({item, enabled: browsedId === item.Id});
+	const episodes = browsedId === item.Id ? browsed.episodes : null;
+	const episodesFailed = browsedId === item.Id && browsed.failed;
+	// The render with a new item still holds what belongs to the one before.
+	const loading = isLoading || loadedItemRef.current !== item;
 	const overRef = useRef(null);
 	overRef.current = {
-		state: {item, isLiveTV, paused: isPaused && !isLoading && !error, error: channelMessage, busy, controls: controlsVisible, lineup: liveLineup},
+		state: {
+			item, isLiveTV, paused: isPaused && !isLoading && !error, error: channelMessage, busy, controls: controlsVisible, lineup: liveLineup,
+			failed: Boolean(error), loading,
+			audio: loading ? [] : audioStreams, audioIndex: selectedAudioIndex,
+			subtitles: loading ? [] : subtitleStreams, subtitleIndex: selectedSubtitleIndex,
+			next: loading || !nextEpisode || nextEpisode.Id === item.Id ? null : nextEpisode,
+			isEpisode: canBrowseEpisodes({item, isLiveTV, isAudioMode}), episodes, episodesFailed, seekStep: settings.seekStep
+		},
+		audio: setAudioStream,
+		subtitle: setSubtitleStream,
+		next: playNext,
+		skip: (direction) => scrubBy(heldSeekStep(direction), false),
+		episodes: () => {
+			browsed.selectSeason(seasonIdOf(item));
+			setBrowsedId(item.Id);
+		},
+		episode: (episode) => {
+			if (String(episode.Id) !== String(item.Id)) onPlayNextWithCleanup(episode, {resume: true});
+		},
 		play: (channel, lineup) => (isLiveTV ? switchTo(channel, lineup) : onPlayNextWithCleanup(channel, {lineup})),
 		pause: error && isLiveTV ? handleRetryChannel : handlePlayPause,
 		controls: () => {
 			// The card of a failed channel stands in their place.
 			if (error) return;
 			setFocusRow('bottom');
-			showControls();
+			showOldControls();
 		},
 		back: handleBack
 	};
@@ -3604,11 +3665,22 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 		play: (...args) => overRef.current.play(...args),
 		pause: () => overRef.current.pause(),
 		controls: () => overRef.current.controls(),
-		back: () => overRef.current.back()
+		back: () => overRef.current.back(),
+		audio: (index) => overRef.current.audio(index),
+		subtitle: (index) => overRef.current.subtitle(index),
+		next: () => overRef.current.next(),
+		skip: (direction) => overRef.current.skip(direction),
+		episodes: () => overRef.current.episodes(),
+		episode: (episode) => overRef.current.episode(episode)
 	}), [overPlayer]);
-	useEffect(() => overPlayer?.changed(), [overPlayer, item, isPaused, isLoading, channelMessage, busy, controlsVisible, liveLineup]);
-	// The fast page shows its own bar in live TV.
-	const hasLiveBar = isLiveTV && Boolean(overPlayer);
+	useEffect(() => overPlayer?.changed(), [
+		overPlayer, item, isPaused, isLoading, loading, channelMessage, busy, controlsVisible, liveLineup, error, audioStreams, selectedAudioIndex,
+		subtitleStreams, selectedSubtitleIndex, nextEpisode, isAudioMode, episodes, episodesFailed, settings.seekStep
+	]);
+	useEffect(() => {
+		overPlayer?.moved(loading ? 0 : displayTime, loading ? 0 : duration);
+	}, [overPlayer, displayTime, duration, loading]);
+	const hasLiveBar = isLiveTV && hasFastBar;
 
 	// ==============================
 	// Global Key Handler
@@ -3666,7 +3738,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (e.keyCode === KEYS.PLAY) {
 				e.preventDefault();
 				e.stopPropagation();
-				if (!hasLiveBar) showControls();
+				showControls();
 				if (resumeHeldScrub()) return;
 				const state = avplayGetState();
 				if (state === 'PAUSED' || state === 'READY') handlePlayPause();
@@ -3675,14 +3747,14 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 			if (e.keyCode === KEYS.PAUSE) {
 				e.preventDefault();
 				e.stopPropagation();
-				if (!hasLiveBar) showControls();
+				showControls();
 				if (avplayGetState() === 'PLAYING') handlePlayPause();
 				return;
 			}
 			if (e.keyCode === KEYS.PLAY_PAUSE) {
 				e.preventDefault();
 				e.stopPropagation();
-				if (!hasLiveBar) showControls();
+				showControls();
 				handlePlayPause();
 				return;
 			}
@@ -4000,7 +4072,7 @@ const Player = ({item, resume, initialMediaSourceId, initialAudioIndex, initialS
 
 			{(reconnecting || reconnectingLabel || showBuffering) && <LoadingAnimationLayer label={reconnecting || reconnectingLabel || $L('Loading Stream...')} />}
 
-			{isPaused && showsPauseDescription && !activeModal && !controlsVisible && (
+			{isPaused && !hasFastBar && showsPauseDescription && !activeModal && !controlsVisible && (
 				<div className={css.pauseDescriptionOverlay}>
 					<div className={css.pauseDescription}>
 						<div className={css.pauseDescriptionLabel}>{$L('Paused')}</div>

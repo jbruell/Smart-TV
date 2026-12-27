@@ -1436,7 +1436,7 @@ export const getNextEpisode = async (item, step = 1) => {
 	}
 };
 
-export const changeAudioStream = async (streamIndex, currentPositionTicks) => {
+export const changeAudioStream = async (streamIndex, currentPositionTicks, isCurrent) => {
 	if (!currentSession) return null;
 
 	// Always disable DirectPlay for audio switching. DirectPlay URLs serve the static
@@ -1447,7 +1447,8 @@ export const changeAudioStream = async (streamIndex, currentPositionTicks) => {
 		item: currentSessionItem(),
 		audioStreamIndex: streamIndex,
 		startPositionTicks: currentPositionTicks ?? currentSession.startPositionTicks,
-		enableDirectPlay: false
+		enableDirectPlay: false,
+		isCurrent
 	});
 
 	return newInfo;
@@ -1473,7 +1474,7 @@ export const reanchorAt = (positionTicks) => (currentSession
 	? getPlaybackInfo(currentSession.itemId, {...currentSession, item: currentSessionItem(), startPositionTicks: positionTicks})
 	: null);
 
-export const changeSubtitleStream = async (streamIndex) => {
+export const changeSubtitleStream = async (streamIndex, isCurrent) => {
 	if (!currentSession) return null;
 
 	// Preserve current play method aand don't re-attempt DirectPlay if already transcoding
@@ -1483,6 +1484,7 @@ export const changeSubtitleStream = async (streamIndex) => {
 		...currentSession,
 		item: currentSessionItem(),
 		subtitleStreamIndex: streamIndex,
+		isCurrent,
 		...(forceTranscode && {
 			enableDirectPlay: false,
 			enableDirectStream: false,

@@ -1,4 +1,4 @@
-import {allowInterlacedLive, applyProfileTuning, canTranscodeAudioCodecAway, preferMpegTsHlsForLive, startLiveHlsSooner, transcodesAudioCodec} from './deviceProfileTuning';
+import {applyProfileTuning, canTranscodeAudioCodecAway, playBroadcastDirectly, preferMpegTsHlsForLive, startLiveHlsSooner, transcodesAudioCodec} from './deviceProfileTuning';
 
 const profile = () => ({
 	SubtitleProfiles: [
@@ -215,6 +215,19 @@ test('live HLS waits for one segment, and other transcodes keep theirs', () => {
 test('live TV drops only the interlaced condition', () => {
 	const level = {Condition: 'LessThanEqual', Property: 'VideoLevel', Value: '51'};
 	const interlaced = {Condition: 'NotEquals', Property: 'IsInterlaced', Value: 'true'};
-	const tuned = allowInterlacedLive({CodecProfiles: [{Type: 'Video', Codec: 'h264', Conditions: [interlaced, level]}]});
+	const tuned = playBroadcastDirectly({CodecProfiles: [{Type: 'Video', Codec: 'h264', Conditions: [interlaced, level]}]});
 	expect(tuned.CodecProfiles[0].Conditions).toEqual([level]);
+});
+
+test('a live channel with an anamorphic picture and MP2 sound is not converted', () => {
+	const anamorphic = {Condition: 'NotEquals', Property: 'IsAnamorphic', Value: 'true', IsRequired: false};
+	const webm = {Container: 'webm', Type: 'Video', AudioCodec: 'opus'};
+	const tuned = playBroadcastDirectly({
+		CodecProfiles: [{Type: 'Video', Codec: 'h264', Conditions: [anamorphic]}],
+		DirectPlayProfiles: [{Container: 'mp4,ts,mkv', Type: 'Video', AudioCodec: 'aac,ac3'}, webm, {Container: 'mp3', Type: 'Audio'}]
+	});
+	expect(tuned.CodecProfiles[0].Conditions).toEqual([]);
+	expect(tuned.DirectPlayProfiles).toEqual([
+		{Container: 'mp4,ts,mkv', Type: 'Video', AudioCodec: 'aac,ac3,mp2'}, webm, {Container: 'mp3', Type: 'Audio'}
+	]);
 });

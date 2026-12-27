@@ -1,6 +1,6 @@
 import {
-	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, eventFocus, findEvents, focusOf, key, lineups, movieRows, parseMovie,
-	parseProgram, rowsOf, selectedCell, selectedChannel, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
+	FOLLOW, boardOf, cellsOf, changeGuide, changeLibrary, createState, eventFocus, findEvents, focusOf, jumps, key, lineups, movieRows,
+	parseMovie, parseProgram, rowsOf, selectedCell, selectedChannel, setPerson, setUserData, tintOf, top, viewsOf, windowFrom
 } from './logic';
 
 const MIN = 60000;
@@ -509,6 +509,59 @@ describe('a new guide', () => {
 		state.now += 121 * MIN;
 		changeGuide(state);
 		expect(selectedCell(state).program.title).toBe('Film');
+	});
+});
+
+describe('a guide without any programme', () => {
+	test('All channels holds every channel, and OK watches one in every bouquet', () => {
+		const state = onLive({programs: {}});
+		expect(state.lineups[0].channels).toHaveLength(4);
+		expect(press(state, 'OK')).toEqual({type: 'channel', channel: CHANNELS[0], lineup: state.lineups[0].channels});
+		expect(press(state, 'CHDN OK')).toEqual({type: 'channel', channel: CHANNELS[1], lineup: [CHANNELS[1]]});
+		press(state, 'UP');
+		expect(state.live.zone).toBe('grid');
+	});
+});
+
+describe('library data that arrives late', () => {
+	test('All movies opened before the library starts on the first poster', () => {
+		const state = stateWith({movies: []});
+		press(state, 'YELLOW CHDN');
+		rowsOf(state);
+		changeLibrary(state, {movies: MOVIES});
+		expect(focusOf(state).row).toBe(1);
+	});
+
+	test('the overview keeps its row when Continue appears while another view is open', () => {
+		const state = inMovies({movies: MOVIES.filter(({id}) => id !== 'm4')});
+		press(state, 'RIGHT CHDN');
+		setUserData(state, 'm5', {PlaybackPositionTicks: 60 * MIN * 10000});
+		press(state, 'RETURN');
+		expect(row(state).title).toBe('New, not watched');
+		expect(focusOf(state).item.id).toBe('m3');
+	});
+});
+
+describe('one event on several channels', () => {
+	const channelsOf = (...names) => names.map((Id) => ({Id, Name: Id, Tags: []}));
+	const on = (Name, from, ChannelName) => program(Name, from, from + 60, {Genres: ['Sport'], ChannelName});
+
+	test('a channel that says Live names it, and each channel counts once', () => {
+		const programs = {
+			eu: [on('Snooker: Masters', -10, 'Eurosport 1')],
+			sky: [on('Live Snooker: Masters', -10, 'Sky'), on('Live Snooker: Masters', 20, 'Sky')]
+		};
+		const [first] = findEvents(channelsOf('eu', 'sky'), programs, FOLLOW, NOW).on;
+		expect(first).toMatchObject({live: true, count: 2, channel: {Id: 'sky'}});
+	});
+
+	test('today ends at 06:00 and a time jump keeps its hour', () => {
+		const now = new Date(2027, 2, 27, 20, 0).getTime();
+		const later = (Id, day, hour) => ({...on('Live Tennis: C - D', 0), id: Id, start: new Date(2027, 2, day, hour, 30).getTime(), end: now + 36 * 60 * MIN});
+		const programs = {a: [{...on('Live Darts: A - B', 0), start: now - MIN, end: now + MIN}, later('x', 28, 6)]};
+		const state = createState({now, channels: channelsOf('a'), programs});
+		expect(findEvents(state.channels, programs, FOLLOW, now).later).toEqual([]);
+		expect(new Date(jumps(state).find((jump) => jump.name === 'Tomorrow 20:15').at).getHours()).toBe(20);
 	});
 });
 

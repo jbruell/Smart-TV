@@ -23,13 +23,14 @@ export const clock = (ms) => {
 	const d = new Date(ms);
 	return `${two(d.getHours())}:${two(d.getMinutes())}`;
 };
-const midnight = (ms, days = 0) => {
+// Built from the calendar, so the hour stays right on a day the clock changes.
+const timeOn = (ms, days = 0, hours = 0, minutes = 0) => {
 	const d = new Date(ms);
-	return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
+	return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, hours, minutes).getTime();
 };
 export const dayName = (ms, now) => {
-	if (ms < midnight(now, 1)) return 'Today';
-	return ms < midnight(now, 2) ? 'Tomorrow' : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(ms).getDay()];
+	if (ms < timeOn(now, 1)) return 'Today';
+	return ms < timeOn(now, 2) ? 'Tomorrow' : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(ms).getDay()];
 };
 
 // ---- guide ----
@@ -120,8 +121,9 @@ export const lineups = (channels, programs, now) => {
 		(tags[tag] = tags[tag] || []).push(channel);
 	}));
 	const known = (channel) => Boolean((programs[channel.Id] || []).length);
+	const guide = channels.some(known);
 	return [
-		{name: 'All channels', channels: channels.filter((channel) => programAt(programs, channel, now))},
+		{name: 'All channels', channels: channels.filter((channel) => !guide || programAt(programs, channel, now))},
 		...Object.keys(tags).sort((a, b) => a.localeCompare(b)).map((name) => ({
 			name,
 			channels: [...tags[name].filter(known), ...tags[name].filter((channel) => !known(channel))]
@@ -132,7 +134,7 @@ export const lineups = (channels, programs, now) => {
 // ---- events ----
 
 const sameEvent = (a, b) => a.sport === b.sport && a.title === b.title && Math.abs(a.start - b.start) < 40 * MIN;
-const todayEnds = (now) => midnight(now, 1) + 6 * 60 * MIN;
+const todayEnds = (now) => timeOn(now, 1, 6);
 
 // The best follow that fits: its level first, then team before competition before sport.
 const followOf = (follow, event) => follow.reduce((best, entry, index) => {
@@ -144,12 +146,20 @@ const followOf = (follow, event) => follow.reduce((best, entry, index) => {
 
 export const findEvents = (channels, programs, follow, now) => {
 	const found = [];
+	const shownOn = [];
 	// The running ones first, so an event is named after a channel that shows it now.
 	[true, false].forEach((running) => channels.forEach((channel) => (programs[channel.Id] || []).forEach((program) => {
 		if (!(program.live || program.onTv) || program.end <= now || (program.start <= now) !== running) return;
-		const twin = found.find((event) => sameEvent(event, program));
-		if (twin) twin.count++;
-		else found.push({...program, channel, count: 1});
+		const at = found.findIndex((event) => sameEvent(event, program));
+		if (at < 0) {
+			found.push({...program, channel, count: 1});
+			shownOn.push([channel.Id]);
+			return;
+		}
+		if (!shownOn[at].includes(channel.Id)) shownOn[at].push(channel.Id);
+		// A channel that says Live names the event, not one that may show a replay.
+		const better = program.live && !found[at].live && (found[at].start <= now) === running;
+		found[at] = {...(better ? {...program, channel} : found[at]), count: shownOn[at].length};
 	})));
 	const ranked = found.map((event, order) => {
 		const by = followOf(follow, event);
@@ -405,7 +415,9 @@ export const focusOf = (state, page = top(state)) => {
 // Changes the library data and leaves the focus of every open page in its row and column.
 // Only a mark is followed: the column it leaves can become "Play from the beginning".
 export const changeLibrary = (state, changes) => {
-	const kept = state.stack.filter((page) => page.columns && rowsOf(state, page).length).map((page) => {
+	// The overview comes back with RETURN. A row that is still to load stays wanted.
+	const pages = state.stack.includes(state.overview) ? state.stack : [...state.stack, state.overview];
+	const kept = pages.filter((page) => page?.columns && rowsOf(state, page).length > page.row).map((page) => {
 		const {row, item} = focusOf(state, page);
 		return {page, name: rowKey(page.rows, row), id: item.id};
 	});
@@ -437,6 +449,8 @@ const resetLive = (state) => {
 const lineupOf = (state) => state.lineups[clamp(state.live.group, state.lineups.length)].channels;
 export const selectedChannel = (state) => lineupOf(state)[clamp(state.live.channel, lineupOf(state).length)] || null;
 
+export const noGuide = (state) => state.channels.length > 0 && !state.guideEnd;
+
 export const changeGuide = (state, changes) => {
 	const before = state.lineups && selectedChannel(state);
 	Object.assign(state, changes);
@@ -450,6 +464,7 @@ export const changeGuide = (state, changes) => {
 	live.group = clamp(live.group, state.lineups.length);
 	const at = before ? lineupOf(state).findIndex((channel) => channel.Id === before.Id) : -1;
 	live.channel = at >= 0 ? at : clamp(live.channel, lineupOf(state).length);
+	if (noGuide(state)) live.zone = 'grid';
 };
 
 export const createState = ({
@@ -529,7 +544,7 @@ export const selectedCell = (state) => {
 };
 
 export const jumps = (state) => {
-	const at = (days, hours, minutes) => midnight(state.now, days) + (hours * 60 + minutes) * MIN;
+	const at = (days, hours, minutes) => timeOn(state.now, days, hours, minutes);
 	return [
 		{name: 'Now', at: 0},
 		{name: '20:15', at: at(0, 20, 15)},
@@ -567,7 +582,7 @@ const liveKey = (state, name) => {
 	const {cells, index} = selectedCell(state);
 	if (name === 'UP') {
 		if (live.channel) live.channel--;
-		else {
+		else if (!noGuide(state)) {
 			live.zone = 'jumps';
 			live.jump = jumpIndex(state);
 		}
@@ -577,7 +592,7 @@ const liveKey = (state, name) => {
 	if (name === 'LEFT' && index && cells[index].start > state.now) showTime(state, cells[index - 1].start);
 	if (name === 'OK') {
 		const channel = channels[live.channel];
-		if (programAt(state.programs, channel, state.now)) return {type: 'channel', channel, lineup: channels};
+		if (noGuide(state) || programAt(state.programs, channel, state.now)) return {type: 'channel', channel, lineup: channels};
 		state.message = `No programme on ${channel.Name}`;
 	}
 	return null;

@@ -3,7 +3,7 @@ import * as remoteControl from '../services/remoteControl';
 import * as userDataSync from '../services/userDataSync';
 import {api, reportCapabilities} from '../services/jellyfinApi';
 import {exitApp} from '../utils/appLifecycle';
-import {FOLLOW, changeGuide, changeLibrary, createState, key, movieById, setPerson, setUserData, top} from './logic';
+import {FOLLOW, changeGuide, changeLibrary, createState, key, movieById, noGuide, setPerson, setUserData, top} from './logic';
 import {loadBoxes, loadDetails, loadGuide, loadMovies, loadPerson, restoreSession} from './session';
 import {afterFrame, createSpeed} from './speed';
 import {createView, showConnecting} from './view';
@@ -12,6 +12,7 @@ const HOUR = 60 * 60000;
 const FIRST_GUIDE = 4 * HOUR;
 const FULL_GUIDE = 36 * HOUR;
 const GUIDE_KEPT = HOUR / 2;
+const EMPTY_GUIDE_KEPT = 60000;
 const TICK_MS = 30000;
 const QUIET_MS = 5000;
 const REST_MS = 1000;
@@ -139,7 +140,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		loading = true;
 		try {
 			if (unchecked) await checkAfterApp(unchecked); // eslint-disable-line no-use-before-define
-			if (Date.now() - guideAt > GUIDE_KEPT) await loadFullGuide();
+			if (Date.now() - guideAt >= (noGuide(state) ? EMPTY_GUIDE_KEPT : GUIDE_KEPT)) await loadFullGuide();
 			if (!state.movies.length) await loadLibrary();
 			if (!boxesLoaded) {
 				await atRest();
@@ -364,6 +365,7 @@ const openPages = async ({root, openApp, user, settings, stopWaiting, smartHub, 
 		const name = nameOf(code);
 		if (repeated && !ARROWS.includes(name)) return;
 		if (!name || name === 'INFO') {
+			if (waiting) view.message('');
 			stopWaitingLaunch();
 			state.asked = '';
 		}

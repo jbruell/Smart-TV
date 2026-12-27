@@ -302,6 +302,9 @@ describe('the pages and their keys', () => {
 
 	test('another key drops the waiting page and does its own work', async () => {
 		await begin();
+		await press('BLUE INFO');
+		expect($('[data-message]').textContent).toBe('');
+		await press('INFO');
 		await press('BLUE RETURN');
 		await settle(1000);
 		expect(mockExitApp).not.toHaveBeenCalled();
@@ -381,6 +384,21 @@ describe('Now', () => {
 });
 
 describe('Live TV', () => {
+	test('the time row has two key caps for left and right', async () => {
+		await begin();
+		await press('GREEN UP');
+		expect(Array.from($('[data-hint] > span').querySelectorAll('.fast-cap'), (cap) => cap.textContent)).toEqual(['◀', '▶']);
+	});
+
+	test('the open bouquet is not dimmed when nothing is on in it', async () => {
+		mockSession.loadGuide.mockResolvedValue({channels, programs: {c0: programs.c0}});
+		await begin();
+		await press('GREEN CHUP');
+		expect($('[data-view="B"]').className).toBe('');
+		await press('CHUP');
+		expect($('[data-view="B"]').className).toBe('fast-off');
+	});
+
 	test('the grid shows the start below each title, and the head tells about a gap', async () => {
 		await begin();
 		await press('GREEN');
@@ -427,6 +445,38 @@ describe('Live TV', () => {
 		down('OK', {repeat: true});
 		await settle(50);
 		expect(launches()).toEqual([{type: 'channel', channel: channels[1], lineup: channels.filter((channel) => channel.Id !== 'c39')}]);
+	});
+});
+
+describe('a guide without any programme', () => {
+	const empty = {channels, programs: {}};
+
+	test('every channel is listed by name and OK watches it', async () => {
+		mockSession.loadGuide.mockResolvedValue(empty);
+		await begin();
+		await press('GREEN');
+		expect($('[data-fast-page]').textContent).toMatch(/No guide data.*Jellyfin has no programme list.*tries again every minute/);
+		expect(focused().textContent).toBe('Channel 0No programme data');
+		expect(hint()).toMatch(/^OK\s*Watch\s*CH ▲▼\s*Bouquet$/);
+		expect($('.fast-jumps').style.display).toBe('none');
+		expect($('.fast-now').style.display).toBe('none');
+		await press('CHDN DOWN OK');
+		await settle(50);
+		expect(launches()).toEqual([{type: 'channel', channel: channels[1], lineup: channels.slice(0, 40)}]);
+	});
+
+	test('it is asked for again each minute until programmes come', async () => {
+		mockSession.loadGuide.mockResolvedValue(empty);
+		await begin();
+		const asked = () => mockSession.loadGuide.mock.calls.length;
+		const first = asked();
+		await settle(61000);
+		expect(asked()).toBe(first + 1);
+		mockSession.loadGuide.mockResolvedValue({channels, programs});
+		await settle(60000);
+		expect(asked()).toBe(first + 2);
+		await settle(10 * MIN);
+		expect(asked()).toBe(first + 2);
 	});
 });
 
@@ -575,6 +625,25 @@ describe('movies', () => {
 		expect(mockApi.setFavorite.mock.calls).toEqual([['m0', true]]);
 		expect(focused().textContent).toBe('Add to favourites');
 		expect($('[data-message]').textContent).toBe('That did not work. Try again.');
+	});
+});
+
+describe('the backdrop', () => {
+	test('a title page gets its own scrim over the same picture', async () => {
+		jest.spyOn(window.HTMLElement.prototype, 'onload', 'set').mockImplementation(function (run) {
+			if (run) setTimeout(() => run.call(this), 0);
+		});
+		await begin();
+		await press('YELLOW CHDN');
+		await settle(300);
+		// jsdom keeps no gradient, so the writes are recorded.
+		const written = [];
+		Object.defineProperty($('[data-backdrop]').nextSibling.style, 'background', {set: (value) => {
+			written.push(value);
+		}, get: () => ''});
+		await press('OK');
+		await settle(300);
+		expect(written).toEqual([expect.stringContaining(',.93)')]);
 	});
 });
 

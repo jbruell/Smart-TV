@@ -329,7 +329,10 @@
 	> small {
 		position: absolute;
 		left: 34px;
+		right: 34px;
 		bottom: 36px;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: 28px;
 	}
 
@@ -342,6 +345,8 @@
 }
 
 .fast-tile-head {
+	overflow: hidden;
+	text-overflow: ellipsis;
 	font-size: 28px;
 	line-height: 36px;
 	white-space: pre;
@@ -690,8 +695,11 @@
 		left: 18px;
 		right: 14px;
 		bottom: 32px;
+		max-height: 244px;
+		overflow: hidden;
 		font-size: 29px;
 		line-height: 1.05;
+		word-wrap: break-word;
 	}
 
 	&[data-focus='true'] {
@@ -775,7 +783,7 @@
 .fast-face {
 	width: 140px;
 	height: 140px;
-	margin: 0 auto;
+	margin: 0 auto 9px;
 	border-radius: 50%;
 	background: rgba(255, 255, 255, 0.1);
 

@@ -1,7 +1,7 @@
 import {getServerUrl} from '../services/jellyfinApi';
 import {
 	PAGES, WINDOW_MS, baseOf, boardOf, cellsOf, clock, columnOf, dayName, eventFocus, focusOf, jumpIndex, jumps, minutesLeft, movieById,
-	programAt, rowsOf, selectedCell, selectedChannel, top, viewsOf, windowFrom
+	noGuide, programAt, rowsOf, selectedCell, selectedChannel, top, viewsOf, windowFrom
 } from './logic';
 import football from './img/football.jpg';
 import darts from './img/darts.jpg';
@@ -302,6 +302,10 @@ export const createView = (root) => {
 
 	let wanted = null;
 	let shownKey = null;
+	// The picture that is asked for, whether it is there, and what goes over it.
+	let shownUrl = null;
+	let pictured = false;
+	let shade = null;
 	let restTimer = null;
 	let logos = [];
 	let loadingBackdrop = null;
@@ -334,15 +338,26 @@ export const createView = (root) => {
 		logos = [...logos.slice(1 - LOGOS_KEPT), entry];
 	};
 
+	const writeShade = () => {
+		scrim.style.background = SCRIMS[shade.name](shade.color);
+	};
 	const showBackdrop = ({url, color, scrim: name}) => {
-		const key = `${url}|${color}`;
+		const key = `${url}|${color}|${name}`;
 		if (key === shownKey) return;
 		shownKey = key;
+		shade = {name, color};
+		if (url && url === shownUrl) {
+			if (pictured) writeShade();
+			return;
+		}
+		shownUrl = url;
+		pictured = false;
 		backdrop.setAttribute('data-backdrop', url);
 		if (loadingBackdrop) loadingBackdrop.onload = loadingBackdrop.onerror = null;
 		const plain = () => {
 			backdrop.textContent = '';
-			scrim.style.background = SCRIMS.plain(color);
+			shownUrl = null;
+			scrim.style.background = SCRIMS.plain(shade.color);
 		};
 		if (!url) {
 			loadingBackdrop = null;
@@ -355,7 +370,8 @@ export const createView = (root) => {
 		img.onload = () => {
 			backdrop.appendChild(img);
 			while (backdrop.children.length > 2) backdrop.removeChild(backdrop.firstChild);
-			scrim.style.background = SCRIMS[name](color);
+			pictured = true;
+			writeShade();
 		};
 		img.onerror = plain;
 		img.src = url;
@@ -386,7 +402,8 @@ export const createView = (root) => {
 		setCount(viewList, shown.length, (parent) => create(parent));
 		shown.forEach((name, i) => {
 			const entry = viewList.children[i];
-			const group = state.page === 'live' && first + i && state.lineups[first + i];
+			// The open bouquet is never dimmed, and none is while there is no guide at all.
+			const group = state.page === 'live' && first + i && first + i !== index && !noGuide(state) && state.lineups[first + i];
 			setText(entry, name);
 			if (entry.getAttribute('data-view') !== name) entry.setAttribute('data-view', name);
 			setFlag(entry, 'data-active', first + i === index);
@@ -435,13 +452,18 @@ export const createView = (root) => {
 		return parts;
 	};
 
-	const updateTile = ({el, time: start, status: mark, head: line, sub, bar}, {event, big, late, x, y, w, h}, now) => {
+	const updateTile = (parts, {event, big, late, x, y, w, h}, now) => {
+		const {el, time: start, status: mark, head: line, sub, bar} = parts;
 		const running = event.start <= now;
 		const left = running ? `${lengthOf(Math.round((event.end - now) / MIN))} left` : '';
-		el.style.left = `${x}px`;
-		el.style.top = `${y}px`;
-		el.style.width = `${w}px`;
-		el.style.height = `${h}px`;
+		const place = `${x}|${y}|${w}|${h}`;
+		if (parts.place !== place) {
+			parts.place = place;
+			el.style.left = `${x}px`;
+			el.style.top = `${y}px`;
+			el.style.width = `${w}px`;
+			el.style.height = `${h}px`;
+		}
 		if (late) {
 			setText(start, clock(event.start));
 			setText(sub, joined([leagueOf(event) || event.sport, event.channel.Name]));
@@ -456,7 +478,8 @@ export const createView = (root) => {
 			setText(sub, [league.length < 16 && league, left].filter(Boolean).join(' · '));
 		}
 		setShown(bar, running);
-		if (running) bar.firstChild.style.width = `${Math.max(2, Math.min(100, (now - event.start) / (event.end - event.start) * 100))}%`;
+		const done = running && `${Math.max(2, Math.min(100, (now - event.start) / (event.end - event.start) * 100))}%`;
+		if (done && parts.done !== done) bar.firstChild.style.width = parts.done = done;
 	};
 
 	const drawBoard = (state) => {
@@ -507,7 +530,8 @@ export const createView = (root) => {
 	const buildChannel = (state, channel, from) => {
 		const el = create(null, programAt(state.programs, channel, state.now) ? 'fast-channel' : 'fast-channel fast-off');
 		el.setAttribute('data-channel-row', channel.Id);
-		appendPicture(create(el, 'fast-channel-logo'), channelLogo(channel), channel.Name);
+		const bare = noGuide(state);
+		if (!bare) appendPicture(create(el, 'fast-channel-logo'), channelLogo(channel), channel.Name);
 		const line = create(el, 'fast-line');
 		const cells = {};
 		cellsOf(state, channel).forEach(({start, end, program}) => {
@@ -515,7 +539,10 @@ export const createView = (root) => {
 			const left = Math.max(start, from);
 			const width = Math.max(2, (Math.min(end, from + WINDOW_MS) - left) / MIN * PX_PER_MIN - 6);
 			const cell = create(line, 'fast-cell');
-			if (!program) cell.className += ' fast-gap';
+			if (bare) {
+				setText(create(cell, '', 'span'), channel.Name);
+				setText(create(cell, '', 'small'), 'No programme data');
+			} else if (!program) cell.className += ' fast-gap';
 			else if (program.start <= state.now) cell.className += ' fast-current';
 			cell.style.left = `${(left - from) / MIN * PX_PER_MIN}px`;
 			cell.style.width = `${width}px`;
@@ -560,7 +587,7 @@ export const createView = (root) => {
 		}
 		setShift(channelList, 0, -Math.max(0, Math.min(at - 3, channels.length - 6)) * CHANNEL_ROW);
 		Array.from(ticks.children).forEach((tick, i) => setText(tick, clock(from + i * 30 * MIN)));
-		setShown(nowMark, state.now < from + WINDOW_MS && state.now >= from);
+		setShown(nowMark, !noGuide(state) && state.now < from + WINDOW_MS && state.now >= from);
 		setShift(nowMark, Math.round((state.now - from) / MIN * PX_PER_MIN), 0);
 	};
 
@@ -581,11 +608,18 @@ export const createView = (root) => {
 		const cell = selectedCell(state);
 		const program = cell?.program;
 		const running = Boolean(program) && program.start <= state.now;
+		const bare = noGuide(state);
+		setShown(chips, !bare);
+		setShown(ticks, !bare);
 		drawChannels(state);
 		const jump = drawJumps(state);
 
-		setText(title, program ? program.title : state.channels.length ? 'No programme' : 'No channels');
-		if (program) {
+		setText(title, program ? program.title : bare ? 'No guide data' : state.channels.length ? 'No programme' : 'No channels');
+		if (bare) {
+			setText(status, '');
+			setText(details, 'Jellyfin has no programme list for these channels.');
+			setText(overview, 'Moonfin tries again every minute. The channels still work.');
+		} else if (program) {
 			setText(status, running ? (program.live ? 'Live' : 'On now') : dayName(program.start, state.now));
 			setText(details, DOT + joined([
 				`${clock(program.start)} to ${clock(program.end)}`,
@@ -610,15 +644,15 @@ export const createView = (root) => {
 		}
 		if (zone === 'jumps') {
 			setFocus(jump, ink);
-			return {hints: [['◀ ▶', 'Change the time'], ['▼', 'Channels'], bouquet]};
+			return {hints: [[['◀', '▶'], 'Change the time'], ['▼', 'Channels'], bouquet]};
 		}
 		setFocus(channelRows[state.live.channel].cells[cell.start], ink);
 		const now = programAt(state.programs, channel, state.now);
 		return {
 			hints: [
-				now && ['OK', program && !running ? 'Watch this channel now' : 'Watch'],
+				(now || bare) && ['OK', program && !running ? 'Watch this channel now' : 'Watch'],
 				bouquet,
-				!state.live.channel && ['▲', 'Change the time']
+				!bare && !state.live.channel && ['▲', 'Change the time']
 			]
 		};
 	};
@@ -767,14 +801,15 @@ export const createView = (root) => {
 
 	const drawHint = (parts) => {
 		const shown = parts.filter(Boolean);
-		setCount(hint, shown.length, (parent) => {
-			const el = create(parent, '', 'span');
-			create(el, 'fast-cap', 'b');
-			create(el, '', 'span');
-		});
+		setCount(hint, shown.length, (parent) => create(parent, '', 'span'));
 		shown.forEach(([keys, text], i) => {
-			setText(hint.children[i].firstChild, keys);
-			setText(hint.children[i].lastChild, text);
+			const el = hint.children[i];
+			const stamp = `${keys}|${text}`;
+			if (el.getAttribute('data-keys') === stamp) return;
+			el.setAttribute('data-keys', stamp);
+			el.textContent = '';
+			[].concat(keys).forEach((name) => createCap(el, name));
+			setText(create(el, '', 'span'), text);
 		});
 	};
 
